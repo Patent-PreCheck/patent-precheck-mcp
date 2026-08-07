@@ -1,6 +1,6 @@
 {
   "name": "@patentprecheck/mcp",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "mcpName": "io.github.Patent-PreCheck/patent-precheck",
   "description": "Score code for patentability inside Cursor, Claude, and Codex — keyless MCP with prior-art search, USPTO pillar scores, and patent lookup. Hosted at patentprecheck.com/mcp.",
   "homepage": "https://patentprecheck.com/integrations",

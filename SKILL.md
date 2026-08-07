@@ -25,7 +25,7 @@ Patent PreCheck engine over HTTP — no local keys required.
 | `precheck_legal_context` | Short snippet of current US software-patent legal guidance (CAFC / USPTO / Alice). |
 | `precheck_pillars` | Reference: the five pillars (statutes + weights) and band rules. Use to explain a score. No network. |
 | `precheck_start_review` | URL to start an Interactive Code Review. Optional `promo`, `report_id`, `email`. |
-| `precheck_search_corpus` | Fast semantic search against the 1M+ prior-art corpus (no LLM scoring). Cheaper when you only need references. |
+| `precheck_search_corpus` | Fast semantic search against the 2M+ prior-art corpus (no LLM scoring). Cheaper when you only need references. |
 | `precheck_cpc_suggest` | Offline CPC classification hints for an invention description. No network. |
 | `precheck_session_status` | Status for an active Interactive Code Review. Requires `report_id` + `session_key` from the access email. |
 | `precheck_deliverables` | Download URLs for finalized ICR deliverables. Requires `report_id` + `session_key`. |

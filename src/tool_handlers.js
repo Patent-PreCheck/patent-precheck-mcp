@@ -209,7 +209,7 @@ export const HTTP_TOOL_SCHEMAS = [
     name: 'precheck_search_corpus',
     title: 'Patent PreCheck — semantic corpus search',
     description:
-      'Fast semantic search against the 1M+ prior-art corpus without LLM scoring. ' +
+      'Fast semantic search against the 2M+ prior-art corpus without LLM scoring. ' +
       'Returns ranked matches with similarity scores. Cheaper than precheck_score when ' +
       'you only need references.',
     inputSchema: {

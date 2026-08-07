@@ -133,7 +133,7 @@ export function buildServer(version = readPkgVersion()) {
     {
       title: 'Patent PreCheck — semantic corpus search',
       description:
-        'Fast semantic search against the 1M+ prior-art corpus without LLM scoring. ' +
+        'Fast semantic search against the 2M+ prior-art corpus without LLM scoring. ' +
         'Returns ranked matches with similarity scores.',
       inputSchema: {
         code: inventionSchema.code,

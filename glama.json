@@ -2,7 +2,7 @@
   "$schema": "https://glama.ai/mcp/schemas/server.json",
   "maintainers": ["kjberk13"],
   "name": "patent-precheck-mcp",
-  "description": "Score live code for patentability inside Cursor, Claude, and Codex — keyless hosted MCP with 1M+ prior-art corpus, USPTO pillar bands, rejection-risk preview, patent lookup/compare, and Interactive Code Review funnel. Unlike USPTO lookup MCPs, no API keys required.",
+  "description": "Score live code for patentability inside Cursor, Claude, and Codex — keyless hosted MCP with 2M+ prior-art corpus, USPTO pillar bands, rejection-risk preview, patent lookup/compare, and Interactive Code Review funnel. Unlike USPTO lookup MCPs, no API keys required.",
   "type": "mcp_server",
   "status": "stable",
   "framework": "Node.js @modelcontextprotocol/sdk",
