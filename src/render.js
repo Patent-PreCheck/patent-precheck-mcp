@@ -3,12 +3,16 @@
 
 import { reviewSignupUrl } from './api.js';
 
+// Weights mirror the scoring engine's PILLAR_WEIGHTS
+// (backend/patentability/patentability_engine.js) and the `pillar_weights`
+// field in every score payload. Filing readiness is a separate secondary
+// score and does not contribute to the composite patentability score.
 export const PILLARS = [
-  { key: 'eligibility', label: 'Eligibility', statute: '§101 (Alice/Mayo)', weight: '25%', question: 'Is it more than an abstract idea?' },
-  { key: 'novelty', label: 'Novelty', statute: '§102', weight: '25%', question: 'Is it new?' },
-  { key: 'non_obvious', label: 'Non-obviousness', statute: '§103', weight: '30%', question: 'Is it inventive?' },
-  { key: 'utility', label: 'Utility', statute: '§101 (utility)', weight: '10%', question: 'Does it work and does it matter?' },
-  { key: 'filing_readiness', label: 'Filing readiness', statute: '§112', weight: '10%', question: 'Is your documentation strong enough to file?' },
+  { key: 'eligibility', label: 'Eligibility', statute: '§101 (Alice/Mayo)', weight: '28%', question: 'Is it more than an abstract idea?' },
+  { key: 'novelty', label: 'Novelty', statute: '§102', weight: '28%', question: 'Is it new?' },
+  { key: 'non_obvious', label: 'Non-obviousness', statute: '§103', weight: '33%', question: 'Is it inventive?' },
+  { key: 'utility', label: 'Utility', statute: '§101 (utility)', weight: '11%', question: 'Does it work and does it matter?' },
+  { key: 'filing_readiness', label: 'Filing readiness', statute: '§112', weight: '0% (secondary)', question: 'Is your documentation strong enough to file?' },
 ];
 
 export const BANDS = [
@@ -29,10 +33,14 @@ export function renderPillarsReference() {
   lines.push('Patent PreCheck scores four statutory patentability pillars (weighted) plus a');
   lines.push('separate Filing Readiness (\u00a7112) signal, behind a \u00a7101 subject-matter gate.');
   lines.push('');
-  lines.push('Pillars:');
+  lines.push('Pillars: (weight = share of the composite patentability score)');
   for (const p of PILLARS) {
-    lines.push(`  ${p.label.padEnd(18)} ${p.statute.padEnd(18)} ${p.weight.padEnd(5)} ${p.question}`);
+    lines.push(`  ${p.label.padEnd(18)} ${p.statute.padEnd(18)} ${p.weight.padEnd(16)} ${p.question}`);
   }
+  lines.push('');
+  lines.push('Score payload contract: `pillar_scores` and `pillar_details.<pillar>.score` both');
+  lines.push('carry the canonical calibrated score; `pillar_details.<pillar>.raw_score` is the');
+  lines.push('pre-calibration model value. `pillar_weights` in the payload is authoritative.');
   lines.push('');
   lines.push('Bands (enforced floors, not just a weighted average):');
   for (const b of BANDS) {

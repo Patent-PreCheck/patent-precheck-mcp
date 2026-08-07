@@ -111,7 +111,7 @@ test('precheck_start_review returns the attributed signup URL', async () => {
   );
   const res = byId(responses, 6);
   assert.match(res.result.content[0].text, /example\.test\/review-signup/);
-  assert.match(res.result.content[0].text, /promo=Beta/);
+  assert.match(res.result.content[0].text, /access=Beta/);
   assert.match(res.result.content[0].text, /utm_medium=ai-agent/);
 });
 

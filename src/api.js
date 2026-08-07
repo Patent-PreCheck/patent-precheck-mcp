@@ -147,14 +147,16 @@ export async function callAnalyze({
  * distinguishable from organic web traffic in GA4 (utm_source=patent-precheck-mcp).
  * `medium` lets callers separate the CLI ("cli") from an AI agent ("ai-agent").
  */
-export function reviewSignupUrl({ medium = 'cli', promo, reportId, email } = {}) {
+export function reviewSignupUrl({ medium = 'cli', promo, access, reportId, email } = {}) {
   const params = new URLSearchParams({
     utm_source: 'patent-precheck-mcp',
     utm_medium: medium,
     utm_campaign: 'in-tool-precheck',
   });
-  const promoCode = typeof promo === 'string' ? promo.trim() : '';
-  if (promoCode) params.set('promo', promoCode);
+  const token =
+    (typeof access === 'string' ? access.trim() : '') ||
+    (typeof promo === 'string' ? promo.trim() : '');
+  if (token) params.set('access', token);
   const rid = typeof reportId === 'string' ? reportId.trim() : '';
   if (rid) params.set('report_id', rid);
   const mail = typeof email === 'string' ? email.trim().toLowerCase() : '';

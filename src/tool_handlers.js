@@ -332,7 +332,9 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
   if (name === 'precheck_start_review') {
     const url = reviewSignupUrl({
       medium,
-      promo: typeof a.promo === 'string' ? a.promo : undefined,
+      access:
+        (typeof a.access === 'string' ? a.access : undefined) ||
+        (typeof a.promo === 'string' ? a.promo : undefined),
       reportId: typeof a.report_id === 'string' ? a.report_id : undefined,
       email: typeof a.email === 'string' ? a.email : undefined,
     });
@@ -340,10 +342,6 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       'Start an Interactive Code Review (live coaching + evidence + filing package):',
       url,
     ];
-    if (a.promo) {
-      lines.push('');
-      lines.push('Promo code is included in the URL — payment is bypassed when the code is valid.');
-    }
     return textResult(lines.join('\n'));
   }
 
