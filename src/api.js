@@ -5,34 +5,51 @@
 // or secrets. The scoring engine, prior-art corpus, and source registry all
 // stay server-side.
 
-const DEFAULT_API = 'https://patentprecheck.com/.netlify/functions/analyze';
-const DEFAULT_SEARCH = 'https://patentprecheck.com/.netlify/functions/search-corpus';
-const DEFAULT_LOOKUP = 'https://patentprecheck.com/.netlify/functions/lookup-patent';
-const DEFAULT_COMPARE = 'https://patentprecheck.com/.netlify/functions/compare-to-patent';
-const DEFAULT_REVIEW = 'https://patentprecheck.com/.netlify/functions/review-session';
+import { loadOrCreateClientId } from './client_id.js';
+import {
+  DEFAULT_API,
+  DEFAULT_COMPARE,
+  DEFAULT_LOOKUP,
+  DEFAULT_REVIEW,
+  DEFAULT_SEARCH,
+  resolveServiceUrl,
+} from './hosts.js';
+import { stripSecrets } from './secrets.js';
+
 const DEFAULT_SITE = 'https://patentprecheck.com';
 
-// Mirror the env conventions already used by scripts/precheck-from-file.js so
-// the CLI and MCP server behave identically. PRECHECK_* is preferred; the
-// legacy PPC_* names are accepted as fallbacks.
+// File-sending endpoints honor only official PPC hosts (or localhost for tests).
+// PRECHECK_* / PPC_* overrides that point elsewhere are ignored.
 export function apiUrl() {
-  return process.env.PRECHECK_API_URL || process.env.PPC_API_URL || DEFAULT_API;
+  return resolveServiceUrl(process.env.PRECHECK_API_URL || process.env.PPC_API_URL, DEFAULT_API);
 }
 
 export function searchCorpusUrl() {
-  return process.env.PRECHECK_SEARCH_URL || process.env.PPC_SEARCH_URL || DEFAULT_SEARCH;
+  return resolveServiceUrl(
+    process.env.PRECHECK_SEARCH_URL || process.env.PPC_SEARCH_URL,
+    DEFAULT_SEARCH,
+  );
 }
 
 export function lookupPatentUrl() {
-  return process.env.PRECHECK_LOOKUP_URL || process.env.PPC_LOOKUP_URL || DEFAULT_LOOKUP;
+  return resolveServiceUrl(
+    process.env.PRECHECK_LOOKUP_URL || process.env.PPC_LOOKUP_URL,
+    DEFAULT_LOOKUP,
+  );
 }
 
 export function compareToPatentUrl() {
-  return process.env.PRECHECK_COMPARE_URL || process.env.PPC_COMPARE_URL || DEFAULT_COMPARE;
+  return resolveServiceUrl(
+    process.env.PRECHECK_COMPARE_URL || process.env.PPC_COMPARE_URL,
+    DEFAULT_COMPARE,
+  );
 }
 
 export function reviewSessionUrl() {
-  return process.env.PRECHECK_REVIEW_SESSION_URL || process.env.PPC_REVIEW_SESSION_URL || DEFAULT_REVIEW;
+  return resolveServiceUrl(
+    process.env.PRECHECK_REVIEW_SESSION_URL || process.env.PPC_REVIEW_SESSION_URL,
+    DEFAULT_REVIEW,
+  );
 }
 
 export function functionsBaseUrl() {
@@ -40,12 +57,11 @@ export function functionsBaseUrl() {
   return analyze.replace(/\/analyze$/, '');
 }
 
-export function downloadArtifactUrl({ reportId, artifact, sessionKey }) {
+export function downloadArtifactUrl({ reportId, artifact }) {
   const params = new URLSearchParams({
     report_id: reportId,
     artifact: artifact || 'filing_packet',
   });
-  if (sessionKey) params.set('k', sessionKey);
   return `${functionsBaseUrl()}/download-artifact?${params.toString()}`;
 }
 
@@ -58,10 +74,21 @@ export function defaultTier() {
 }
 
 export function defaultAiAssistance() {
-  return process.env.PRECHECK_AI_ASSISTANCE || process.env.PPC_AI_ASSISTANCE || 'yes_some';
+  return process.env.PRECHECK_AI_ASSISTANCE || process.env.PPC_AI_ASSISTANCE || 'assistant';
 }
 
 export const MIN_CODE_CHARS = 10;
+
+function clientHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'x-ppc-client': loadOrCreateClientId(),
+  };
+}
+
+function prepareInventionText(code) {
+  return stripSecrets(typeof code === 'string' ? code : '').text;
+}
 
 /**
  * Call the hosted analyze endpoint.
@@ -72,6 +99,7 @@ export async function callAnalyze({
   filename,
   tier,
   aiAssistance,
+  inventionKind,
   agentInsights = false,
   priorArtLimit,
   timeoutMs = 60000,
@@ -86,11 +114,12 @@ export async function callAnalyze({
   }
 
   const body = {
-    code,
+    code: prepareInventionText(code),
     filename: filename || 'invention.txt',
     tier: tier || defaultTier(),
     ai_assistance_declared: aiAssistance || defaultAiAssistance(),
   };
+  if (inventionKind) body.invention_kind_declared = inventionKind;
   if (agentInsights) {
     body.agent_insights = true;
     if (Number.isFinite(Number(priorArtLimit))) {
@@ -104,7 +133,7 @@ export async function callAnalyze({
   try {
     res = await fetch(apiUrl(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: clientHeaders(),
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -153,25 +182,29 @@ export function reviewSignupUrl({ medium = 'cli', promo, access, reportId, email
     utm_medium: medium,
     utm_campaign: 'in-tool-precheck',
   });
-  const token =
-    (typeof access === 'string' ? access.trim() : '') ||
-    (typeof promo === 'string' ? promo.trim() : '');
-  if (token) params.set('access', token);
   const rid = typeof reportId === 'string' ? reportId.trim() : '';
   if (rid) params.set('report_id', rid);
   const mail = typeof email === 'string' ? email.trim().toLowerCase() : '';
   if (mail) params.set('email', mail);
-  return `${siteUrl()}/review-signup?${params.toString()}`;
+  // Working access/promo tokens must not appear in the query string (logs,
+  // Referer, history). Carry them in the fragment if a token is still needed.
+  const token =
+    (typeof access === 'string' ? access.trim() : '') ||
+    (typeof promo === 'string' ? promo.trim() : '');
+  const qs = params.toString();
+  const base = `${siteUrl()}/review-signup${qs ? `?${qs}` : ''}`;
+  if (!token) return base;
+  return `${base}#access=${encodeURIComponent(token)}`;
 }
 
-async function postJson(url, body, { timeoutMs = 45000 } = {}) {
+async function postJson(url, body, { timeoutMs = 45000, extraHeaders = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...clientHeaders(), ...extraHeaders },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -205,7 +238,14 @@ async function postJson(url, body, { timeoutMs = 45000 } = {}) {
   return { ok: true, status: res.status, data, error: null };
 }
 
-export async function callSearchCorpus({ code, filename, tier, limit, timeoutMs = 30000 } = {}) {
+export async function callSearchCorpus({
+  code,
+  filename,
+  tier: _ignoredTier,
+  limit,
+  inventionKind,
+  timeoutMs = 30000,
+} = {}) {
   if (typeof code !== 'string' || code.trim().length < MIN_CODE_CHARS) {
     return {
       ok: false,
@@ -217,10 +257,13 @@ export async function callSearchCorpus({ code, filename, tier, limit, timeoutMs 
   return postJson(
     searchCorpusUrl(),
     {
-      code,
+      code: prepareInventionText(code),
       filename: filename || 'invention.txt',
-      tier: tier || defaultTier(),
+      // Public corpus search is always free-depth. `tier` is accepted for
+      // compatibility but must not unlock paid retrieval without entitlements.
+      tier: 'free',
       ...(Number.isFinite(Number(limit)) ? { limit: Number(limit) } : {}),
+      ...(inventionKind ? { invention_kind_declared: inventionKind } : {}),
     },
     { timeoutMs },
   );
@@ -254,7 +297,7 @@ export async function callCompareToPatent({ code, patentId, filename, timeoutMs 
   return postJson(
     compareToPatentUrl(),
     {
-      code,
+      code: prepareInventionText(code),
       patent_id: id,
       filename: filename || 'invention.txt',
     },
@@ -278,6 +321,6 @@ export async function callReviewSession({ action, reportId, sessionKey, timeoutM
       report_id: reportId,
       session_key: sessionKey,
     },
-    { timeoutMs },
+    { timeoutMs, extraHeaders: { 'x-session-key': sessionKey } },
   );
 }

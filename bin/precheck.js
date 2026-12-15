@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Patent PreCheck CLI.
 //
-//   precheck score <file|->   Score a file (or stdin) for patentability
+//   precheck score <file|->   Score a file (or stdin) for prior-art density / risk
 //   precheck pillars          Print the scoring reference (pillars + bands)
 //   precheck review           Print the Interactive Code Review signup URL
 //   precheck mcp              Run as an MCP server over stdio (for AI agents)
@@ -14,8 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { callAnalyze, reviewSignupUrl } from '../src/api.js';
+import { confirmCliUpload } from '../src/consent.js';
+import { formatByteSize, resolveAllowedFilePath } from '../src/paths.js';
 import { renderScoreText, renderPillarsReference } from '../src/render.js';
-import { runStdio } from '../src/server.js';
 
 const EXIT_OK = 0;
 const EXIT_USAGE = 1;
@@ -36,22 +37,34 @@ function usage() {
   process.stderr.write(
     `precheck \u2014 Patent PreCheck CLI + MCP server (v${version()})\n\n` +
       'Usage:\n' +
-      '  precheck score <file|->  [--filename name.ext] [--tier free] [--format text|json] [--min-score N]\n' +
+      '  precheck score <file|->  [--filename name.ext] [--tier free] [--format text|json]\n' +
+      '                           [--min-score N] [--allow-dir DIR] [--yes]\n' +
       '  precheck pillars\n' +
       '  precheck review\n' +
       '  precheck mcp\n\n' +
-      'Env: PRECHECK_API_URL, PRECHECK_TIER, PRECHECK_SITE_URL, PRECHECK_AI_ASSISTANCE\n',
+      'File reads require --allow-dir or PRECHECK_ALLOW_DIR.\n' +
+      'Uploads require confirmation (--yes for scripts).\n',
   );
 }
 
 function parseScoreArgs(argv) {
-  const opts = { input: null, filename: null, tier: undefined, format: 'text', minScore: null };
+  const opts = {
+    input: null,
+    filename: null,
+    tier: undefined,
+    format: 'text',
+    minScore: null,
+    allowDir: null,
+    yes: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--filename') opts.filename = argv[++i];
     else if (a === '--tier') opts.tier = argv[++i];
     else if (a === '--format') opts.format = argv[++i];
     else if (a === '--min-score') opts.minScore = Number(argv[++i]);
+    else if (a === '--allow-dir') opts.allowDir = argv[++i];
+    else if (a === '--yes' || a === '-y') opts.yes = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (!a.startsWith('-') || a === '-') opts.input = a;
   }
@@ -71,20 +84,38 @@ async function cmdScore(argv) {
 
   let code;
   let filename = opts.filename;
+  let bytes = 0;
   if (opts.input === '-') {
     code = readStdin();
+    bytes = Buffer.byteLength(code, 'utf8');
     if (!filename) filename = 'stdin.txt';
   } else {
-    const filePath = path.resolve(opts.input);
-    if (!fs.existsSync(filePath)) {
-      process.stderr.write(`File not found: ${filePath}\n`);
+    const allowed = resolveAllowedFilePath(opts.input, { allowDir: opts.allowDir });
+    if (!allowed.ok) {
+      process.stderr.write(`${allowed.error}\n`);
       process.exit(EXIT_USAGE);
     }
-    code = fs.readFileSync(filePath, 'utf8');
-    if (!filename) filename = path.basename(filePath);
+    if (!fs.existsSync(allowed.path)) {
+      process.stderr.write(`File not found: ${allowed.path}\n`);
+      process.exit(EXIT_USAGE);
+    }
+    const info = fs.statSync(allowed.path);
+    if (!info.isFile()) {
+      process.stderr.write(`Not a file: ${allowed.path}\n`);
+      process.exit(EXIT_USAGE);
+    }
+    bytes = info.size;
+    code = fs.readFileSync(allowed.path, 'utf8');
+    if (!filename) filename = path.basename(allowed.path);
   }
 
-  process.stderr.write('Analyzing with Patent PreCheck\u2026\n');
+  const confirmed = await confirmCliUpload({ filename, bytes, yes: opts.yes });
+  if (!confirmed) {
+    process.stderr.write('Aborted — nothing uploaded.\n');
+    process.exit(EXIT_USAGE);
+  }
+
+  process.stderr.write(`Analyzing ${filename} (${formatByteSize(bytes)}) with Patent PreCheck\u2026\n`);
   const { ok, data, error } = await callAnalyze({ code, filename, tier: opts.tier });
   if (!ok) {
     process.stderr.write(`${error}\n`);
@@ -101,7 +132,7 @@ async function cmdScore(argv) {
 
   const score = Number(data.patentability_score ?? data.overall_score);
   if (Number.isFinite(opts.minScore) && Number.isFinite(score) && score < opts.minScore) {
-    process.stderr.write(`Patentability score ${score} is below --min-score ${opts.minScore}\n`);
+    process.stderr.write(`Score ${score} is below --min-score ${opts.minScore}\n`);
     process.exit(EXIT_BELOW_MIN);
   }
   process.exit(EXIT_OK);
@@ -119,9 +150,11 @@ async function main() {
     case 'review':
       process.stdout.write(reviewSignupUrl() + '\n');
       break;
-    case 'mcp':
+    case 'mcp': {
+      const { runStdio } = await import('../src/server.js');
       await runStdio();
       break;
+    }
     case '--version':
     case '-V':
       process.stdout.write(version() + '\n');

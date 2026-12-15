@@ -1,0 +1,22 @@
+{
+  "name": "patent-precheck",
+  "displayName": "Patent PreCheck",
+  "version": "0.4.4",
+  "description": "Score code for patentability (§101–§112), prior-art search, and patent lookup. Keyless hosted MCP.",
+  "author": {
+    "name": "Patent PreCheck",
+    "email": "info@patentprecheck.com"
+  },
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "patent",
+    "prior-art",
+    "uspto",
+    "patentability",
+    "cursor",
+    "code-analysis"
+  ],
+  "homepage": "https://patentprecheck.com/integrations",
+  "repository": "https://github.com/Patent-PreCheck/patent-precheck-mcp"
+}

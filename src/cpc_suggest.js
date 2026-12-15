@@ -1,4 +1,5 @@
 // Standalone CPC hints for the published npm package (mirrors backend/patentability/cpc_suggest.js).
+// Manufacture / process tokens must stay aligned with backend/shared/manufacture_process.js.
 
 const DOMAIN_KEYWORDS = {
   ai_ml: ['neural', 'transformer', 'llm', 'model', 'training', 'embedding', 'prompt', 'token'],
@@ -51,6 +52,71 @@ const DOMAIN_CPC = {
   ],
 };
 
+const PHYSICAL_KEYWORDS = [
+  'pillow', 'pillowcase', 'garment', 'zipper', 'seam', 'fabric', 'textile',
+  'woven', 'stretch panel', 'fitted sheet', 'article of manufacture',
+];
+const PROCESS_KEYWORDS = [
+  'method of', 'process for', 'comprising the steps', 'the method comprises',
+];
+// Software patents are written as "a method of … comprising the steps".
+// Treat that form as a physical process only when the text also recites making.
+// Word-boundary tokens only — short stems (`cure`, `sew`, `assembl`, `casting`)
+// are prefixes of ordinary software words (secure, assembler, broadcasting).
+// `assemble` also skips a short determiner/adjective window before software
+// nouns so "assembling a packet" is not treated as manufacture.
+const MANUFACTURE_PATTERNS = [
+  /\bassembl(?:e|ed|ing)\b(?!(?:\s+\w+){0,3}?\s+(?:bytecode|binaries|instructions?|opcodes?|tokens?|packets?|requests?|responses?|queries|query|source|code)\b)/,
+  /\bmold(?:ed|ing|s)?\b/,
+  /\bweld(?:ed|ing|s)?\b/,
+  /\bsew(?:n|ing|s)?\b/,
+  /\bserg(?:e|ed|ing|er)s?\b/,
+  /\bcur(?:e|ed|ing|es)\b/,
+  /\bextrud(?:e|ed|ing|es|er)\b|\bextrusion\b/,
+  /\blaminat(?:e|ed|ing|ion|es)\b/,
+  /\bhousing\b/,
+  /\bfasteners?\b/,
+  /\badhesives?\b/,
+  /\binjection[- ]mold/,
+  /\b(?:die[- ]cast(?:ing)?|sand[- ]cast(?:ing)?|metal cast(?:ing)?)\b/,
+  /\bsinter(?:ed|ing|s)?\b/,
+  /\bmachining\b/,
+  /\bpress-fit\b/,
+  /\bdie-cut\b/,
+];
+const PHYSICAL_CPC = [
+  { code: 'A47G9/00', label: 'Bed-covers; pillows; sleeping bags' },
+  { code: 'A47C', label: 'Chairs; sofas; beds' },
+  { code: 'D06F', label: 'Laundering; drying; ironing; textile finishing' },
+];
+const PROCESS_CPC = [
+  { code: 'B29C', label: 'Shaping or joining of plastics' },
+  { code: 'D05B', label: 'Sewing' },
+  { code: 'B31B', label: 'Making containers' },
+];
+
+function looksPhysical(text) {
+  const lower = (text || '').toLowerCase();
+  return PHYSICAL_KEYWORDS.some((k) => lower.includes(k));
+}
+
+function looksManufacture(text) {
+  const lower = (text || '').toLowerCase();
+  return looksPhysical(text) || MANUFACTURE_PATTERNS.some((re) => re.test(lower));
+}
+
+function looksProcess(text) {
+  const lower = (text || '').toLowerCase();
+  if (!PROCESS_KEYWORDS.some((k) => lower.includes(k))) return false;
+  return looksManufacture(text);
+}
+
+function normalizeKind(raw) {
+  const t = String(raw || '').trim().toLowerCase();
+  if (t === 'software' || t === 'physical' || t === 'process' || t === 'unsure') return t;
+  return 'unsure';
+}
+
 function classifyDomain(text) {
   const lower = (text || '').toLowerCase();
   const scores = {};
@@ -58,20 +124,50 @@ function classifyDomain(text) {
     scores[domain] = keywords.reduce((n, k) => n + (lower.includes(k) ? 1 : 0), 0);
   }
   const sorted = Object.entries(scores).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
-  return sorted.length ? sorted[0][0] : 'general';
+  if (!sorted.length) return { domain: 'general', hits: 0 };
+  return { domain: sorted[0][0], hits: sorted[0][1] };
+}
+
+function heuristicConfidence(hits) {
+  if (hits <= 1) return 'low';
+  if (hits === 2) return 'medium';
+  return 'high';
 }
 
 export function suggestCpcCodes(text, opts = {}) {
   const limit = Math.min(Math.max(Number(opts.limit) || 5, 1), 10);
   const input = typeof text === 'string' ? text.trim() : '';
-  const domain = classifyDomain(input);
+  const kind = normalizeKind(opts.declaredKind || opts.invention_kind);
+  const physical =
+    kind === 'physical' || kind === 'process' || looksPhysical(input) || looksProcess(input);
+  const forceSoftware = kind === 'software' && !looksPhysical(input) && !looksProcess(input);
+  if (physical && !forceSoftware) {
+    const rows = kind === 'process' || looksProcess(input)
+      ? PROCESS_CPC.concat(PHYSICAL_CPC)
+      : PHYSICAL_CPC;
+    return {
+      domain: 'physical',
+      keyword_hits: 0,
+      suggestions: rows.slice(0, limit).map((row) => ({
+        ...row,
+        confidence: 'medium',
+        reason: kind === 'process' ? 'Process / method classification (heuristic)' : 'Physical article classification (heuristic)',
+      })),
+    };
+  }
+  const { domain, hits } = classifyDomain(input);
   const rows = DOMAIN_CPC[domain] || DOMAIN_CPC.general;
+  const confidence = domain === 'general' ? 'low' : heuristicConfidence(hits);
   return {
     domain,
+    keyword_hits: hits,
     suggestions: rows.slice(0, limit).map((row) => ({
       ...row,
-      confidence: domain === 'general' ? 'medium' : 'high',
-      reason: `Primary domain: ${domain.replace(/_/g, ' ')}`,
+      confidence,
+      reason:
+        hits <= 1
+          ? `Weak keyword signal (${hits || 0} hit) for ${domain.replace(/_/g, ' ')} — not high confidence`
+          : `Primary domain: ${domain.replace(/_/g, ' ')} (${hits} keyword hits)`,
     })),
   };
 }

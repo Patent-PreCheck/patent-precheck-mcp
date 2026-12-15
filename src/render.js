@@ -2,13 +2,18 @@
 // server so an agent and a terminal user see the same summary.
 
 import { reviewSignupUrl } from './api.js';
+import {
+  buildDraftIds,
+  renderDisclaimerBlock,
+  renderDraftIdsText,
+} from './disclosures.js';
 
 // Weights mirror the scoring engine's PILLAR_WEIGHTS
 // (backend/patentability/patentability_engine.js) and the `pillar_weights`
 // field in every score payload. Filing readiness is a separate secondary
 // score and does not contribute to the composite patentability score.
 export const PILLARS = [
-  { key: 'eligibility', label: 'Eligibility', statute: '§101 (Alice/Mayo)', weight: '28%', question: 'Is it more than an abstract idea?' },
+  { key: 'eligibility', label: 'Eligibility', statute: '§101', weight: '28%', question: 'Is it a statutory category of invention?' },
   { key: 'novelty', label: 'Novelty', statute: '§102', weight: '28%', question: 'Is it new?' },
   { key: 'non_obvious', label: 'Non-obviousness', statute: '§103', weight: '33%', question: 'Is it inventive?' },
   { key: 'utility', label: 'Utility', statute: '§101 (utility)', weight: '11%', question: 'Does it work and does it matter?' },
@@ -16,24 +21,35 @@ export const PILLARS = [
 ];
 
 export const BANDS = [
-  { band: 'file_ready', label: 'File Ready', score: '\u2265 80', floor: 'every pillar \u2265 70' },
-  { band: 'close_to_ready', label: 'Close to Ready', score: '\u2265 60', floor: 'every pillar \u2265 50' },
+  { band: 'file_ready', label: 'Strong', score: '\u2265 80', floor: 'every pillar \u2265 70' },
+  { band: 'close_to_ready', label: 'Promising', score: '\u2265 60', floor: 'every pillar \u2265 50' },
   { band: 'building', label: 'Building', score: '\u2265 40', floor: '\u2014' },
-  { band: 'not_ready', label: 'Not Ready', score: '0\u201339', floor: '\u2014' },
+  { band: 'not_ready', label: 'Concerning', score: '0\u201339', floor: '\u2014' },
 ];
 
-function humanizePillar(key) {
+function pillarStatute(data, p) {
+  const detail = data && data.pillar_details && p && data.pillar_details[p.key];
+  if (detail && detail.statute) return detail.statute;
+  if (data && data.invention_voice && p && p.key === 'eligibility' && data.invention_voice.eligibility_statute) {
+    return data.invention_voice.eligibility_statute;
+  }
+  return p && p.statute ? p.statute : '';
+}
+
+function humanizePillar(key, data) {
   const found = PILLARS.find((p) => p.key === key);
-  return found ? `${found.label} (${found.statute})` : key || '\u2014';
+  if (!found) return key || '\u2014';
+  return `${found.label} (${pillarStatute(data, found) || found.statute})`;
 }
 
 /** Render the pillars/bands reference (no network). */
 export function renderPillarsReference() {
   const lines = [];
-  lines.push('Patent PreCheck scores four statutory patentability pillars (weighted) plus a');
+  lines.push('Patent PreCheck scores four statutory pillars (weighted) plus a');
   lines.push('separate Filing Readiness (\u00a7112) signal, behind a \u00a7101 subject-matter gate.');
+  lines.push('User-facing label: prior-art density and risk profile (internal field names unchanged).');
   lines.push('');
-  lines.push('Pillars: (weight = share of the composite patentability score)');
+  lines.push('Pillars: (weight = share of the composite score)');
   for (const p of PILLARS) {
     lines.push(`  ${p.label.padEnd(18)} ${p.statute.padEnd(18)} ${p.weight.padEnd(16)} ${p.question}`);
   }
@@ -42,12 +58,14 @@ export function renderPillarsReference() {
   lines.push('carry the canonical calibrated score; `pillar_details.<pillar>.raw_score` is the');
   lines.push('pre-calibration model value. `pillar_weights` in the payload is authoritative.');
   lines.push('');
-  lines.push('Bands (enforced floors, not just a weighted average):');
+  lines.push('Bands (enforced floors, not just a weighted average).');
+  lines.push('Patentability labels: Strong / Promising / Building / Concerning.');
+  lines.push('Filing-readiness labels: Ready / Close to ready / Building / Not ready.');
   for (const b of BANDS) {
     lines.push(`  ${b.label.padEnd(16)} score ${b.score.padEnd(6)}  floor: ${b.floor}`);
   }
   lines.push('');
-  lines.push('A composite of 82 with one pillar at 55 does NOT reach File Ready; band_held_back_by');
+  lines.push('A composite of 82 with one pillar at 55 does NOT reach Strong; band_held_back_by');
   lines.push('names the limiting pillar so you know exactly what to strengthen.');
   return lines.join('\n');
 }
@@ -65,7 +83,7 @@ export function renderScoreText(data, { filename, medium = 'cli' } = {}) {
     lines.push('');
     lines.push('Gate: NOT eligible patentable subject matter (\u00a7101).');
     if (data.gate_reason) lines.push(`Reason: ${data.gate_reason}`);
-    lines.push('No patentability score is issued for non-eligible subject matter.');
+    lines.push('No prior-art density / risk-profile score is issued for non-eligible subject matter.');
     return lines.join('\n');
   }
 
@@ -74,12 +92,38 @@ export function renderScoreText(data, { filename, medium = 'cli' } = {}) {
   const heldBack = data.patentability_held_back_by || data.band_held_back_by;
 
   lines.push('');
-  lines.push(`Band:  ${bandLabel}  (patentability ${score ?? '\u2014'}/100)`);
+  lines.push(`Band:  ${bandLabel}  (prior-art density / risk profile ${score ?? '\u2014'}/100)`);
   if (data.filing_readiness_score != null) {
     lines.push(`Filing readiness (\u00a7112): ${data.filing_readiness_score}/100  ${data.filing_readiness_band_label || ''}`.trimEnd());
   }
-  if (heldBack) lines.push(`Held back by: ${humanizePillar(heldBack)}`);
+  const notebookCount = Number.isFinite(Number(data.contribution_entry_count))
+    ? Number(data.contribution_entry_count)
+    : Array.isArray(data.contribution_entries)
+      ? data.contribution_entries.length
+      : 0;
+  lines.push(
+    `Contribution notebook: ${notebookCount} dated ${notebookCount === 1 ? 'entry' : 'entries'} (not inventorship evidence)`,
+  );
+  if (data.claim_coverage && data.claim_coverage.mode) {
+    const mode = data.claim_coverage.mode;
+    if (mode === 'covering') {
+      lines.push('Claim-element score: single-reference covering (directional).');
+    } else if (mode === 'split_art') {
+      lines.push('Claim-element score: split art — §103 combination only; novelty requires covering.');
+    } else {
+      lines.push('Claim-element score: disclosure similarity (no structured claims).');
+    }
+  }
+  if (heldBack) lines.push(`Held back by: ${humanizePillar(heldBack, data)}`);
   if (data.technology_domain) lines.push(`Domain: ${data.technology_domain}`);
+  const excerpt =
+    data.analysis_excerpt && typeof data.analysis_excerpt.statement === 'string'
+      ? data.analysis_excerpt.statement.trim()
+      : '';
+  if (excerpt) {
+    lines.push('');
+    lines.push(`How much we read: ${excerpt}`);
+  }
 
   const ps = data.pillar_scores || {};
   if (Object.keys(ps).length) {
@@ -88,16 +132,17 @@ export function renderScoreText(data, { filename, medium = 'cli' } = {}) {
     for (const p of PILLARS) {
       if (ps[p.key] == null) continue;
       const tag = p.key === 'filing_readiness' ? '  (secondary)' : '';
-      lines.push(`  ${(`${p.label} (${p.statute})`).padEnd(34)} ${String(ps[p.key]).padStart(3)}${tag}`);
+      const statute = pillarStatute(data, p);
+      lines.push(`  ${(`${p.label} (${statute})`).padEnd(34)} ${String(ps[p.key]).padStart(3)}${tag}`);
     }
   }
 
   const opps = Array.isArray(data.top_opportunities) ? data.top_opportunities : [];
   if (opps.length) {
     lines.push('');
-    lines.push('Top opportunities to strengthen:');
+    lines.push('Ways to thicken the technical description (no new matter after filing):');
     opps.slice(0, 5).forEach((o, i) => {
-      const area = o.area || humanizePillar(o.pillar);
+      const area = o.area || humanizePillar(o.pillar, data);
       lines.push(`  ${i + 1}. ${area}${o.action ? ` \u2014 ${o.action}` : ''}`);
     });
   }
@@ -105,15 +150,26 @@ export function renderScoreText(data, { filename, medium = 'cli' } = {}) {
   if (data.prior_art_match_count != null) {
     lines.push('');
     lines.push(`Prior art consulted: ${data.prior_art_match_count}`);
+    priorArtStatusLines(data).forEach((line) => lines.push(line));
     const teaser = Array.isArray(data.prior_art_teaser) ? data.prior_art_teaser : [];
     teaser.slice(0, 5).forEach((t) => {
       const label = typeof t === 'string' ? t : t.title || t.publication_number || '';
       if (label) lines.push(`  \u2022 ${label}`);
     });
+  } else {
+    const statusLines = priorArtStatusLines(data);
+    if (statusLines.length) {
+      lines.push('');
+      statusLines.forEach((line) => lines.push(line));
+    }
   }
 
   lines.push('');
-  lines.push(`Next step \u2014 strengthen this with a live, evidence-backed Interactive Code Review:`);
+  lines.push(renderDraftIdsText(buildDraftIds(data)));
+  lines.push('');
+  lines.push(renderDisclaimerBlock());
+  lines.push('');
+  lines.push(`Next step \u2014 thicken this disclosure with a live, evidence-backed Interactive Code Review:`);
   lines.push(`  ${reviewSignupUrl({ medium })}`);
 
   return lines.join('\n');
@@ -128,18 +184,20 @@ function priorArtRows(data, limit = 8) {
       similarity: m.similarity,
       url: m.url,
       doc_type: m.doc_type,
+      match_kind: m.match_kind || null,
     }));
   }
   const teaser = Array.isArray(data.prior_art_teaser) ? data.prior_art_teaser : [];
   return teaser.slice(0, limit).map((t) =>
     typeof t === 'string'
-      ? { title: t, source: null, similarity: null, url: null, doc_type: null }
+      ? { title: t, source: null, similarity: null, url: null, doc_type: null, match_kind: null }
       : {
           title: t.title,
           source: t.source,
           similarity: t.similarity,
           url: t.url,
           doc_type: t.doc_type,
+          match_kind: t.match_kind || null,
         },
   );
 }
@@ -151,6 +209,25 @@ function formatSimilarity(sim) {
   return `${pct}%`;
 }
 
+function priorArtStatusLines(data) {
+  if (!data || typeof data !== 'object') return [];
+  const status = data.prior_art_status;
+  const n = Number(data.prior_art_match_count);
+  const hasHits = Number.isFinite(n) ? n > 0 : false;
+  const lines = [];
+  if (status) lines.push(`Search status: ${status}`);
+  if (status === 'degraded' && hasHits) {
+    lines.push(
+      'Prior-art search ran in a limited mode, so the neighbor list may be thinner than usual. Scores are directional — try again if this looks incomplete.',
+    );
+  } else if (status === 'degraded' || status === 'timeout' || status === 'unconfigured') {
+    lines.push(
+      'Prior-art search was temporarily unavailable — your score is based on your disclosure and patent law pillars. Neighbors will appear when the index is reachable.',
+    );
+  }
+  return lines;
+}
+
 /** Render prior-art matches from an analyze result. */
 export function renderPriorArtText(data, { filename, limit = 8 } = {}) {
   if (!data || typeof data !== 'object') return 'No prior-art data.';
@@ -160,7 +237,7 @@ export function renderPriorArtText(data, { filename, limit = 8 } = {}) {
   lines.push('='.repeat(title.length));
   lines.push('');
   lines.push(`Total consulted: ${data.prior_art_match_count ?? priorArtRows(data, limit).length}`);
-  if (data.prior_art_status) lines.push(`Search status: ${data.prior_art_status}`);
+  priorArtStatusLines(data).forEach((line) => lines.push(line));
 
   const rows = priorArtRows(data, limit);
   if (!rows.length) {
@@ -172,8 +249,9 @@ export function renderPriorArtText(data, { filename, limit = 8 } = {}) {
   lines.push('');
   lines.push(`Top ${rows.length} matches:`);
   rows.forEach((row, i) => {
-    const sim = formatSimilarity(row.similarity);
-    const meta = [row.source, row.doc_type, sim ? `similarity ${sim}` : null]
+    const named = row.match_kind === 'exact_number';
+    const sim = named ? 'named publication' : formatSimilarity(row.similarity);
+    const meta = [row.source, row.doc_type, sim ? (named ? sim : `similarity ${sim}`) : null]
       .filter(Boolean)
       .join(' · ');
     lines.push(`  ${i + 1}. ${row.title || '(untitled)'}`);
@@ -182,7 +260,10 @@ export function renderPriorArtText(data, { filename, limit = 8 } = {}) {
   });
 
   lines.push('');
-  lines.push('Informational only — not legal advice.');
+  lines.push('');
+  lines.push(renderDraftIdsText(buildDraftIds(data)));
+  lines.push('');
+  lines.push(renderDisclaimerBlock());
   return lines.join('\n');
 }
 
@@ -266,18 +347,28 @@ export function renderCorpusSearchText(data, { filename, limit = 12 } = {}) {
   lines.push('');
   lines.push(`Technology domain: ${data.technology_domain || 'general'}`);
   lines.push(`Matches found: ${data.prior_art_match_count ?? 0}`);
-  if (data.prior_art_status) lines.push(`Search status: ${data.prior_art_status}`);
+  priorArtStatusLines(data).forEach((line) => lines.push(line));
 
-  const matches = Array.isArray(data.matches) ? data.matches.slice(0, limit) : [];
+  // Within-cap pin: named exact-number rows reserve slots so a full neighbor
+  // pool cannot drop them (matches selectHitsWithNamedPublications).
+  const incoming = Array.isArray(data.matches) ? data.matches : [];
+  const exact = incoming.filter((m) => m && m.match_kind === 'exact_number');
+  const neighbors = incoming.filter((m) => !m || m.match_kind !== 'exact_number');
+  const cap = Math.max(0, Number(limit) || 0);
+  const namedHits = exact.slice(0, Math.min(5, cap));
+  const matches = neighbors.slice(0, Math.max(0, cap - namedHits.length)).concat(namedHits);
   if (matches.length) {
     lines.push('');
     lines.push(`Top ${matches.length} matches:`);
     matches.forEach((m, i) => {
+      const named = m.match_kind === 'exact_number';
       const sim =
-        m.similarity != null && Number.isFinite(Number(m.similarity))
+        !named && m.similarity != null && Number.isFinite(Number(m.similarity))
           ? `${Math.round(Number(m.similarity) <= 1 ? Number(m.similarity) * 100 : Number(m.similarity))}%`
           : null;
-      const meta = [m.source, m.doc_type, sim ? `similarity ${sim}` : null].filter(Boolean).join(' · ');
+      const meta = [m.source, m.doc_type, named ? 'named publication' : sim ? `similarity ${sim}` : null]
+        .filter(Boolean)
+        .join(' · ');
       lines.push(`  ${i + 1}. ${m.title || '(untitled)'}`);
       if (meta) lines.push(`     ${meta}`);
       if (m.url) lines.push(`     ${m.url}`);
@@ -328,7 +419,7 @@ export function renderSessionStatusText(data) {
 
   const session = data.session_state || {};
   if (session.patentability_score != null) {
-    lines.push(`Current patentability score: ${session.patentability_score}/100`);
+    lines.push(`Current prior-art density / risk profile: ${session.patentability_score}/100`);
   }
   if (session.coach_started != null) {
     lines.push(`Coach started: ${session.coach_started ? 'yes' : 'no'}`);
@@ -429,7 +520,10 @@ export function renderDeliverablesText({ reportId, sessionKey, urls }) {
   lines.push(`Deliverables for ${reportId}`);
   lines.push('='.repeat(24));
   lines.push('');
-  lines.push('Open these links in a browser (requires the session key from your access email):');
+  lines.push('POST these URLs with header x-session-key (do not put the key in the query string):');
+  if (sessionKey) {
+    lines.push('  x-session-key: (use the session key from your access email — never in ?k=)');
+  }
   lines.push('');
   for (const [label, url] of Object.entries(urls || {})) {
     lines.push(`${label}:`);

@@ -10,6 +10,7 @@ import {
   reviewSignupUrl,
   MIN_CODE_CHARS,
 } from './api.js';
+import { consentDeniedMessage, isUploadConfirmed } from './consent.js';
 import { resolveInventionInput } from './input.js';
 import { suggestCpcCodes } from './cpc_suggest.js';
 import {
@@ -32,7 +33,7 @@ function textResult(text, { isError = false } = {}) {
 
 function upgradeHint(medium) {
   return (
-    ' (this invention has used its free analysis; start an Interactive Code Review at ' +
+    ' (free scans used — 5 per email address in total; start an Interactive Code Review at ' +
     `${reviewSignupUrl({ medium })})`
   );
 }
@@ -42,48 +43,74 @@ function analyzeErrorResult(error, medium) {
   return textResult(`Patent PreCheck error: ${error}${hint}`, { isError: true });
 }
 
-async function runAgentAnalyze({ code, path: filePath, filename, tier, priorArtLimit, allowPath }) {
-  let text = typeof code === 'string' ? code : '';
-  let name = filename;
-
-  if (allowPath && !text && filePath) {
-    const resolved = await resolveInventionInput({ path: filePath, filename });
-    if (!resolved.ok) return { ok: false, result: textResult(resolved.error, { isError: true }) };
-    text = resolved.text;
-    name = resolved.filename;
-  } else if (!text || text.trim().length < MIN_CODE_CHARS) {
-    const hint = allowPath ? '"code" or a readable "path"' : '"code"';
+async function resolveWithConsent(a, { allowPath }) {
+  const needsPath = allowPath && !a.code && a.path;
+  const resolved = needsPath
+    ? await resolveInventionInput({
+        path: a.path,
+        filename: a.filename,
+        allowDir: a.allow_dir || a.allowDir,
+      })
+    : await resolveInventionInput({
+        code: a.code,
+        filename: a.filename,
+      });
+  if (!resolved.ok) return { ok: false, result: textResult(resolved.error, { isError: true }) };
+  if (!isUploadConfirmed(a.confirm_upload)) {
     return {
       ok: false,
-      result: textResult(`Provide at least ${MIN_CODE_CHARS} characters via ${hint}.`, {
-        isError: true,
-      }),
+      result: textResult(
+        consentDeniedMessage({ filename: resolved.filename, bytes: resolved.bytes }),
+        { isError: true },
+      ),
     };
   }
+  return { ok: true, text: resolved.text, filename: resolved.filename, bytes: resolved.bytes };
+}
+
+async function runAgentAnalyze({
+  code,
+  path: filePath,
+  filename,
+  tier,
+  priorArtLimit,
+  allowPath,
+  inventionKind,
+  confirm_upload,
+  allow_dir,
+  allowDir,
+}) {
+  const resolved = await resolveWithConsent(
+    { code, path: filePath, filename, confirm_upload, allow_dir, allowDir },
+    { allowPath },
+  );
+  if (!resolved.ok) return resolved;
 
   const { ok, data, error } = await callAnalyze({
-    code: text,
-    filename: name,
+    code: resolved.text,
+    filename: resolved.filename,
     tier,
+    inventionKind,
     agentInsights: true,
     priorArtLimit,
   });
   if (!ok) return { ok: false, result: analyzeErrorResult(error, 'ai-agent') };
-  return { ok: true, data, filename: name };
+  return { ok: true, data, filename: resolved.filename };
 }
 
 /** JSON Schema tool definitions for the hosted HTTP MCP server. */
 export const HTTP_TOOL_SCHEMAS = [
   {
     name: 'precheck_score',
-    title: 'Patent PreCheck \u2014 score patentability',
+    title: 'Patent PreCheck \u2014 prior-art density and risk profile',
     description:
-      'Run a patentability pre-check on source code or an invention description. ' +
-      'Returns a 0\u2013100 patentability score across the four USPTO statutory pillars ' +
+      'Run a prior-art density / risk-profile pre-check on source code or an invention description. ' +
+      'Returns a 0\u2013100 directional score across the four USPTO statutory pillars ' +
       '(\u00a7101 eligibility, \u00a7102 novelty, \u00a7103 non-obviousness, \u00a7101 utility), a ' +
-      'separate \u00a7112 filing-readiness signal, the band (Not Ready \u2192 File Ready), the ' +
-      'pillar that holds the band back, top opportunities to strengthen, and a count of ' +
-      'prior-art matches consulted. Pass the text to analyze inline via `code`.',
+      'separate \u00a7112 filing-readiness signal, the band (Concerning \u2192 Strong), the ' +
+      'pillar that holds the band back, opportunities to thicken the technical description, and a count of ' +
+      'prior-art matches consulted. Show filename + size and get user yes, then pass confirm_upload: true. ' +
+      'Pass the text inline via `code`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -95,13 +122,22 @@ export const HTTP_TOOL_SCHEMAS = [
           type: 'string',
           description: 'Optional filename hint (e.g. main.ts) used for language/context.',
         },
+        confirm_upload: {
+          type: 'boolean',
+          description: 'Required true after the user confirms filename + size. Nothing is uploaded without it.',
+        },
         tier: {
           type: 'string',
           enum: ['free', 'paid_review', 'enterprise'],
           description: 'Analysis tier. Defaults to free; paid tiers require server-side entitlement.',
         },
+        invention_kind: {
+          type: 'string',
+          enum: ['software', 'physical', 'process', 'unsure'],
+          description: 'Optional invention category. Sets language and scoring prompts. Prior-art math still follows the disclosure.',
+        },
       },
-      required: ['code'],
+      required: ['code', 'confirm_upload'],
       additionalProperties: false,
     },
   },
@@ -117,6 +153,10 @@ export const HTTP_TOOL_SCHEMAS = [
       properties: {
         code: { type: 'string', description: 'Source code or invention description (>= 10 chars).' },
         filename: { type: 'string', description: 'Optional filename hint.' },
+        confirm_upload: {
+          type: 'boolean',
+          description: 'Required true after the user confirms filename + size.',
+        },
         limit: {
           type: 'integer',
           description: 'Max matches to return (1\u201315, default 8).',
@@ -129,7 +169,7 @@ export const HTTP_TOOL_SCHEMAS = [
           description: 'Analysis tier. Defaults to free.',
         },
       },
-      required: ['code'],
+      required: ['code', 'confirm_upload'],
       additionalProperties: false,
     },
   },
@@ -145,13 +185,17 @@ export const HTTP_TOOL_SCHEMAS = [
       properties: {
         code: { type: 'string', description: 'Source code or invention description (>= 10 chars).' },
         filename: { type: 'string', description: 'Optional filename hint.' },
+        confirm_upload: {
+          type: 'boolean',
+          description: 'Required true after the user confirms filename + size.',
+        },
         tier: {
           type: 'string',
           enum: ['free', 'paid_review', 'enterprise'],
           description: 'Analysis tier. Defaults to free.',
         },
       },
-      required: ['code'],
+      required: ['code', 'confirm_upload'],
       additionalProperties: false,
     },
   },
@@ -166,8 +210,12 @@ export const HTTP_TOOL_SCHEMAS = [
       properties: {
         code: { type: 'string', description: 'Source code or invention description (>= 10 chars).' },
         filename: { type: 'string', description: 'Optional filename hint.' },
+        confirm_upload: {
+          type: 'boolean',
+          description: 'Required true after the user confirms filename + size.',
+        },
       },
-      required: ['code'],
+      required: ['code', 'confirm_upload'],
       additionalProperties: false,
     },
   },
@@ -175,7 +223,7 @@ export const HTTP_TOOL_SCHEMAS = [
     name: 'precheck_pillars',
     title: 'Patent PreCheck \u2014 scoring reference',
     description:
-      'List the five patentability pillars (with statutes and weights) and the band rules ' +
+      'List the five scoring pillars (with statutes and weights) and the band rules ' +
       'used by precheck_score. Use this to explain a score to the user. No network call.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
@@ -191,7 +239,7 @@ export const HTTP_TOOL_SCHEMAS = [
       properties: {
         promo: {
           type: 'string',
-          description: 'Optional promo / beta access code (e.g. Beta) to skip payment.',
+          description: 'Optional access code the user already has. Do not invent or guess a code.',
         },
         report_id: {
           type: 'string',
@@ -209,7 +257,7 @@ export const HTTP_TOOL_SCHEMAS = [
     name: 'precheck_search_corpus',
     title: 'Patent PreCheck — semantic corpus search',
     description:
-      'Fast semantic search against the 2M+ prior-art corpus without LLM scoring. ' +
+      'Fast semantic search against the 2,200,000+ prior-art corpus without LLM scoring. ' +
       'Returns ranked matches with similarity scores. Cheaper than precheck_score when ' +
       'you only need references.',
     inputSchema: {
@@ -217,14 +265,25 @@ export const HTTP_TOOL_SCHEMAS = [
       properties: {
         code: { type: 'string', description: 'Source code or invention description (>= 10 chars).' },
         filename: { type: 'string', description: 'Optional filename hint.' },
+        confirm_upload: {
+          type: 'boolean',
+          description: 'Required true after the user confirms filename + size.',
+        },
         limit: { type: 'integer', description: 'Max matches (1\u201320, default 12).', minimum: 1, maximum: 20 },
+        invention_kind: {
+          type: 'string',
+          enum: ['software', 'physical', 'process', 'unsure'],
+          description:
+            'Optional invention category. Making methods stay in process CPC classes even if Software is clicked.',
+        },
         tier: {
           type: 'string',
           enum: ['free', 'paid_review', 'enterprise'],
-          description: 'Search tier. Defaults to free.',
+          description:
+            'Accepted for compatibility. Public corpus search is always free-depth; paid retrieval requires analyze entitlements.',
         },
       },
-      required: ['code'],
+      required: ['code', 'confirm_upload'],
       additionalProperties: false,
     },
   },
@@ -239,6 +298,11 @@ export const HTTP_TOOL_SCHEMAS = [
       properties: {
         code: { type: 'string', description: 'Source code or invention description (>= 10 chars).' },
         limit: { type: 'integer', description: 'Max suggestions (1\u201310, default 5).', minimum: 1, maximum: 10 },
+        invention_kind: {
+          type: 'string',
+          enum: ['software', 'physical', 'process', 'unsure'],
+          description: 'Optional invention category. Physical/process uses article and method CPC classes, not G06F.',
+        },
       },
       required: ['code'],
       additionalProperties: false,
@@ -254,7 +318,7 @@ export const HTTP_TOOL_SCHEMAS = [
       type: 'object',
       properties: {
         report_id: { type: 'string', description: 'Report id (PPC-YYYY-MM-DD-XXXXX).' },
-        session_key: { type: 'string', description: 'Session secret from the access email (?k=…).' },
+        session_key: { type: 'string', description: 'Session secret from the access email (header / stored key, not a query string).' },
       },
       required: ['report_id', 'session_key'],
       additionalProperties: false,
@@ -270,7 +334,7 @@ export const HTTP_TOOL_SCHEMAS = [
       type: 'object',
       properties: {
         report_id: { type: 'string', description: 'Report id (PPC-YYYY-MM-DD-XXXXX).' },
-        session_key: { type: 'string', description: 'Session secret from the access email (?k=…).' },
+        session_key: { type: 'string', description: 'Session secret from the access email (header / stored key, not a query string).' },
       },
       required: ['report_id', 'session_key'],
       additionalProperties: false,
@@ -312,8 +376,12 @@ export const HTTP_TOOL_SCHEMAS = [
         code: { type: 'string', description: 'Source code or invention description (>= 10 chars).' },
         patent_id: { type: 'string', description: 'US patent id (e.g. US1234567B2).' },
         filename: { type: 'string', description: 'Optional filename hint.' },
+        confirm_upload: {
+          type: 'boolean',
+          description: 'Required true after the user confirms filename + size.',
+        },
       },
-      required: ['code', 'patent_id'],
+      required: ['code', 'patent_id', 'confirm_upload'],
       additionalProperties: false,
     },
   },
@@ -346,27 +414,17 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
   }
 
   if (name === 'precheck_score') {
-    if (allowPath && !a.code && a.path) {
-      const resolved = await resolveInventionInput(a);
-      if (!resolved.ok) return textResult(resolved.error, { isError: true });
-      a.code = resolved.text;
-      if (!a.filename) a.filename = resolved.filename;
-    }
-    const code = typeof a.code === 'string' ? a.code : '';
-    if (!code || code.trim().length < MIN_CODE_CHARS) {
-      const hint = allowPath ? '"code" or a readable "path"' : '"code"';
-      return textResult(`Provide at least ${MIN_CODE_CHARS} characters via ${hint}.`, {
-        isError: true,
-      });
-    }
+    const resolved = await resolveWithConsent(a, { allowPath });
+    if (!resolved.ok) return resolved.result;
     const { ok, data, error } = await callAnalyze({
-      code,
-      filename: a.filename,
+      code: resolved.text,
+      filename: resolved.filename || a.filename,
       tier: a.tier,
+      inventionKind: a.invention_kind,
       agentInsights: true,
     });
     if (!ok) return analyzeErrorResult(error, medium);
-    const summary = renderScoreText(data, { filename: a.filename, medium });
+    const summary = renderScoreText(data, { filename: resolved.filename || a.filename, medium });
     const compact = JSON.stringify(data);
     return {
       content: [
@@ -385,6 +443,10 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       tier: a.tier,
       priorArtLimit: limit,
       allowPath,
+      inventionKind: a.invention_kind,
+      confirm_upload: a.confirm_upload,
+      allow_dir: a.allow_dir,
+      allowDir: a.allowDir,
     });
     if (!run.ok) return run.result;
     return textResult(renderPriorArtText(run.data, { filename: run.filename, limit }));
@@ -397,6 +459,10 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       filename: a.filename,
       tier: a.tier,
       allowPath,
+      inventionKind: a.invention_kind,
+      confirm_upload: a.confirm_upload,
+      allow_dir: a.allow_dir,
+      allowDir: a.allowDir,
     });
     if (!run.ok) return run.result;
     return textResult(renderRejectionPatternsText(run.data, { filename: run.filename }));
@@ -408,38 +474,37 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       path: a.path,
       filename: a.filename,
       allowPath,
+      confirm_upload: a.confirm_upload,
+      allow_dir: a.allow_dir,
+      allowDir: a.allowDir,
     });
     if (!run.ok) return run.result;
     return textResult(renderLegalContextText(run.data, { filename: run.filename }));
   }
 
   if (name === 'precheck_search_corpus') {
-    let text = typeof a.code === 'string' ? a.code : '';
-    let filename = a.filename;
-    if (allowPath && !text && a.path) {
-      const resolved = await resolveInventionInput(a);
-      if (!resolved.ok) return textResult(resolved.error, { isError: true });
-      text = resolved.text;
-      filename = resolved.filename;
-    }
-    if (!text || text.trim().length < MIN_CODE_CHARS) {
-      return textResult(`Provide at least ${MIN_CODE_CHARS} characters via "code".`, { isError: true });
-    }
+    const resolved = await resolveWithConsent(a, { allowPath });
+    if (!resolved.ok) return resolved.result;
     const limit = Number.isFinite(Number(a.limit)) ? Number(a.limit) : 12;
     const { ok, data, error } = await callSearchCorpus({
-      code: text,
-      filename,
+      code: resolved.text,
+      filename: resolved.filename,
       tier: a.tier,
       limit,
+      inventionKind: a.invention_kind,
     });
     if (!ok) return textResult(`Patent PreCheck error: ${error}`, { isError: true });
-    return textResult(renderCorpusSearchText(data, { filename, limit }));
+    return textResult(renderCorpusSearchText(data, { filename: resolved.filename, limit }));
   }
 
   if (name === 'precheck_cpc_suggest') {
     let text = typeof a.code === 'string' ? a.code : '';
     if (allowPath && !text && a.path) {
-      const resolved = await resolveInventionInput(a);
+      const resolved = await resolveInventionInput({
+        path: a.path,
+        filename: a.filename,
+        allowDir: a.allow_dir || a.allowDir,
+      });
       if (!resolved.ok) return textResult(resolved.error, { isError: true });
       text = resolved.text;
     }
@@ -447,7 +512,7 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       return textResult(`Provide at least ${MIN_CODE_CHARS} characters via "code".`, { isError: true });
     }
     const limit = Number.isFinite(Number(a.limit)) ? Number(a.limit) : 5;
-    return textResult(renderCpcSuggestText(suggestCpcCodes(text, { limit }), { filename: a.filename }));
+    return textResult(renderCpcSuggestText(suggestCpcCodes(text, { limit, declaredKind: a.invention_kind }), { filename: a.filename }));
   }
 
   if (name === 'precheck_session_status') {
@@ -472,10 +537,10 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       return textResult('report_id and session_key are required.', { isError: true });
     }
     const urls = {
-      filing_packet: downloadArtifactUrl({ reportId, artifact: 'filing_packet', sessionKey }),
-      coaching_report: downloadArtifactUrl({ reportId, artifact: 'coaching_report', sessionKey }),
-      package_zip: downloadArtifactUrl({ reportId, artifact: 'package_zip', sessionKey }),
-      scorecard_pdf: downloadArtifactUrl({ reportId, artifact: 'scorecard_pdf', sessionKey }),
+      filing_packet: downloadArtifactUrl({ reportId, artifact: 'filing_packet' }),
+      coaching_report: downloadArtifactUrl({ reportId, artifact: 'coaching_report' }),
+      package_zip: downloadArtifactUrl({ reportId, artifact: 'package_zip' }),
+      scorecard_pdf: downloadArtifactUrl({ reportId, artifact: 'scorecard_pdf' }),
     };
     return textResult(renderDeliverablesText({ reportId, sessionKey, urls }));
   }
@@ -492,24 +557,19 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
   }
 
   if (name === 'precheck_compare_to_patent') {
-    let text = typeof a.code === 'string' ? a.code : '';
-    let filename = a.filename;
-    if (allowPath && !text && a.path) {
-      const resolved = await resolveInventionInput(a);
-      if (!resolved.ok) return textResult(resolved.error, { isError: true });
-      text = resolved.text;
-      filename = resolved.filename;
-    }
+    const resolved = await resolveWithConsent(a, { allowPath });
+    if (!resolved.ok) return resolved.result;
     const patentId = typeof a.patent_id === 'string' ? a.patent_id.trim() : '';
     if (!patentId) {
       return textResult('patent_id is required (e.g. US1234567B2).', { isError: true });
     }
-    if (!text || text.trim().length < MIN_CODE_CHARS) {
-      return textResult(`Provide at least ${MIN_CODE_CHARS} characters via "code".`, { isError: true });
-    }
-    const { ok, data, error } = await callCompareToPatent({ code: text, patentId, filename });
+    const { ok, data, error } = await callCompareToPatent({
+      code: resolved.text,
+      patentId,
+      filename: resolved.filename,
+    });
     if (!ok) return textResult(`Patent PreCheck error: ${error}`, { isError: true });
-    return textResult(renderPatentCompareText(data, { filename }));
+    return textResult(renderPatentCompareText(data, { filename: resolved.filename }));
   }
 
   const err = new Error(`Unknown tool: ${name}`);

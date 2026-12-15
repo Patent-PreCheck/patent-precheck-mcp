@@ -15,15 +15,17 @@ import {
   MIN_CODE_CHARS,
 } from '../src/api.js';
 
-test('apiUrl / siteUrl / defaultTier honor env overrides', () => {
+test('apiUrl ignores non-official host overrides; localhost is allowed', () => {
   const prev = { ...process.env };
   try {
     process.env.PRECHECK_API_URL = 'https://example.test/analyze';
     process.env.PRECHECK_SITE_URL = 'https://example.test';
     process.env.PRECHECK_TIER = 'enterprise';
-    assert.equal(apiUrl(), 'https://example.test/analyze');
+    assert.equal(apiUrl(), 'https://patentprecheck.com/.netlify/functions/analyze');
     assert.equal(siteUrl(), 'https://example.test');
     assert.equal(defaultTier(), 'enterprise');
+    process.env.PRECHECK_API_URL = 'http://127.0.0.1:9/analyze';
+    assert.equal(apiUrl(), 'http://127.0.0.1:9/analyze');
   } finally {
     process.env = prev;
   }
@@ -36,6 +38,22 @@ test('reviewSignupUrl carries UTM attribution and medium', () => {
   assert.equal(u.searchParams.get('utm_medium'), 'ai-agent');
   assert.equal(u.searchParams.get('utm_campaign'), 'in-tool-precheck');
   assert.match(u.pathname, /review-signup/);
+});
+
+test('reviewSignupUrl never puts access or promo in the query string', () => {
+  const url = reviewSignupUrl({
+    medium: 'cli',
+    access: 'SAMPLE_ACCESS',
+    promo: 'SAMPLE_PROMO',
+    reportId: 'PPC-2026-05-21-VUHHM',
+  });
+  const u = new URL(url);
+  assert.equal(u.searchParams.get('access'), null);
+  assert.equal(u.searchParams.get('promo'), null);
+  assert.doesNotMatch(url, /[?&]access=/);
+  assert.doesNotMatch(url, /[?&]promo=/);
+  assert.equal(u.searchParams.get('report_id'), 'PPC-2026-05-21-VUHHM');
+  assert.match(u.hash, /access=SAMPLE_ACCESS/);
 });
 
 test('callAnalyze rejects input below the minimum length without a network call', async () => {
@@ -99,19 +117,23 @@ test('callAnalyze handles a non-JSON response body', async () => {
   }
 });
 
-test('searchCorpusUrl and functionsBaseUrl honor env overrides', () => {
+test('searchCorpusUrl and functionsBaseUrl ignore non-official overrides', () => {
   const prev = { ...process.env };
   try {
     process.env.PRECHECK_SEARCH_URL = 'https://example.test/search-corpus';
     process.env.PRECHECK_API_URL = 'https://example.test/analyze';
-    assert.equal(searchCorpusUrl(), 'https://example.test/search-corpus');
-    assert.equal(functionsBaseUrl(), 'https://example.test');
+    assert.equal(searchCorpusUrl(), 'https://patentprecheck.com/.netlify/functions/search-corpus');
+    assert.equal(functionsBaseUrl(), 'https://patentprecheck.com/.netlify/functions');
+    process.env.PRECHECK_API_URL = 'http://127.0.0.1:9/analyze';
+    process.env.PRECHECK_SEARCH_URL = 'http://127.0.0.1:9/search-corpus';
+    assert.equal(searchCorpusUrl(), 'http://127.0.0.1:9/search-corpus');
+    assert.equal(functionsBaseUrl(), 'http://127.0.0.1:9');
   } finally {
     process.env = prev;
   }
 });
 
-test('downloadArtifactUrl builds a signed download link', () => {
+test('downloadArtifactUrl never puts the session key in the query string', () => {
   const url = downloadArtifactUrl({
     reportId: 'PPC-2026-06-15-ABCDE',
     artifact: 'filing_packet',
@@ -121,7 +143,8 @@ test('downloadArtifactUrl builds a signed download link', () => {
   assert.match(u.pathname, /download-artifact/);
   assert.equal(u.searchParams.get('report_id'), 'PPC-2026-06-15-ABCDE');
   assert.equal(u.searchParams.get('artifact'), 'filing_packet');
-  assert.equal(u.searchParams.get('k'), 'secret');
+  assert.equal(u.searchParams.get('k'), null);
+  assert.doesNotMatch(url, /[?&]k=/);
 });
 
 test('callSearchCorpus posts to the search endpoint', async () => {
@@ -132,9 +155,16 @@ test('callSearchCorpus posts to the search endpoint', async () => {
     return new Response(JSON.stringify({ prior_art_match_count: 1, matches: [] }), { status: 200 });
   };
   try {
-    const res = await callSearchCorpus({ code: 'a sufficiently long invention description', limit: 8 });
+    const res = await callSearchCorpus({
+      code: 'a sufficiently long invention description',
+      limit: 8,
+      tier: 'paid_review',
+      inventionKind: 'process',
+    });
     assert.equal(res.ok, true);
     assert.equal(captured.body.limit, 8);
+    assert.equal(captured.body.tier, 'free');
+    assert.equal(captured.body.invention_kind_declared, 'process');
   } finally {
     globalThis.fetch = orig;
   }

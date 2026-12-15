@@ -36,18 +36,35 @@ export function buildServer(version = readPkgVersion()) {
       .string()
       .optional()
       .describe('Path to a local file to read and analyze instead of passing `code` inline.'),
+    allow_dir: z
+      .string()
+      .optional()
+      .describe('Directory the file must live under. Required for path reads (or PRECHECK_ALLOW_DIR).'),
     filename: z.string().optional().describe('Optional filename hint (e.g. main.ts).'),
+    confirm_upload: z
+      .boolean()
+      .optional()
+      .describe(
+        'Must be true after you show the user the filename + size and they say yes. Nothing is uploaded without it.',
+      ),
     tier: tierSchema.describe('Analysis tier. Defaults to free.'),
+    invention_kind: z
+      .enum(['software', 'physical', 'process', 'unsure'])
+      .optional()
+      .describe(
+        'Optional invention category. Sets language and scoring prompts. Prior-art math still follows the disclosure.',
+      ),
   };
 
   server.registerTool(
     'precheck_score',
     {
-      title: 'Patent PreCheck — score patentability',
+      title: 'Patent PreCheck — prior-art density and risk profile',
       description:
-        'Run a patentability pre-check on source code or an invention description. ' +
-        'Returns pillar scores, band, opportunities, prior-art count, rejection patterns, ' +
-        'and legal context when available. Provide `code` or `path`.',
+        'Run a prior-art density / risk-profile pre-check on source code or an invention description. ' +
+        'Returns pillar scores, band, opportunities to thicken the technical description, prior-art count, ' +
+        'rejection patterns, and legal context when available. Show filename + size, get user yes, then ' +
+        'set confirm_upload: true. Provide `code` or `path` (path requires allow_dir).',
       inputSchema: { ...inventionSchema },
     },
     async (args) => handleMcpTool('precheck_score', args, { allowPath: true, medium: 'ai-agent' }),
@@ -95,7 +112,9 @@ export function buildServer(version = readPkgVersion()) {
       inputSchema: {
         code: inventionSchema.code,
         path: inventionSchema.path,
+        allow_dir: inventionSchema.allow_dir,
         filename: inventionSchema.filename,
+        confirm_upload: inventionSchema.confirm_upload,
       },
     },
     async (args) =>
@@ -107,7 +126,7 @@ export function buildServer(version = readPkgVersion()) {
     {
       title: 'Patent PreCheck — scoring reference',
       description:
-        'List the patentability pillars and band rules used by precheck_score. No network call.',
+        'List the scoring pillars and band rules used by precheck_score. No network call.',
       inputSchema: {},
     },
     async () => handleMcpTool('precheck_pillars', {}, { medium: 'ai-agent' }),
@@ -118,9 +137,12 @@ export function buildServer(version = readPkgVersion()) {
     {
       title: 'Patent PreCheck — start an Interactive Code Review',
       description:
-        'Return the URL to start an Interactive Code Review (optionally with a promo code).',
+        'Return the URL to start an Interactive Code Review. Optional access code only if the user already has one.',
       inputSchema: {
-        promo: z.string().optional().describe('Promo / beta code to skip payment (e.g. Beta).'),
+        promo: z
+          .string()
+          .optional()
+          .describe('Optional access code the user already has. Do not invent or guess a code.'),
         report_id: z.string().optional().describe('Free-score report id to carry forward.'),
         email: z.string().optional().describe('Optional email prefill hint.'),
       },
@@ -133,12 +155,18 @@ export function buildServer(version = readPkgVersion()) {
     {
       title: 'Patent PreCheck — semantic corpus search',
       description:
-        'Fast semantic search against the 2M+ prior-art corpus without LLM scoring. ' +
+        'Fast semantic search against the 2,200,000+ prior-art corpus without LLM scoring. ' +
         'Returns ranked matches with similarity scores.',
       inputSchema: {
         code: inventionSchema.code,
         filename: inventionSchema.filename,
-        tier: tierSchema,
+        confirm_upload: inventionSchema.confirm_upload,
+        allow_dir: inventionSchema.allow_dir,
+        path: inventionSchema.path,
+        tier: tierSchema.describe(
+          'Accepted for compatibility. Public corpus search is always free-depth; paid retrieval requires analyze entitlements.',
+        ),
+        invention_kind: inventionSchema.invention_kind,
         limit: z
           .number()
           .int()
@@ -162,6 +190,7 @@ export function buildServer(version = readPkgVersion()) {
       inputSchema: {
         code: inventionSchema.code,
         path: inventionSchema.path,
+        invention_kind: inventionSchema.invention_kind,
         limit: z
           .number()
           .int()
@@ -183,7 +212,7 @@ export function buildServer(version = readPkgVersion()) {
         'Return status for an active Interactive Code Review session. Requires report_id and session_key.',
       inputSchema: {
         report_id: z.string().describe('Report id (PPC-YYYY-MM-DD-XXXXX).'),
-        session_key: z.string().describe('Session secret from the access email (?k=…).'),
+        session_key: z.string().describe('Session secret from the access email (header / stored key, not a query string).'),
       },
     },
     async (args) => handleMcpTool('precheck_session_status', args, { medium: 'ai-agent' }),
@@ -197,7 +226,7 @@ export function buildServer(version = readPkgVersion()) {
         'Return download URLs for finalized ICR deliverables (filing packet, coaching report, package zip, scorecard PDF).',
       inputSchema: {
         report_id: z.string().describe('Report id (PPC-YYYY-MM-DD-XXXXX).'),
-        session_key: z.string().describe('Session secret from the access email (?k=…).'),
+        session_key: z.string().describe('Session secret from the access email (header / stored key, not a query string).'),
       },
     },
     async (args) => handleMcpTool('precheck_deliverables', args, { medium: 'ai-agent' }),
@@ -231,6 +260,8 @@ export function buildServer(version = readPkgVersion()) {
         patent_id: z.string().describe('US patent id (e.g. US1234567B2).'),
         filename: z.string().optional().describe('Optional filename hint.'),
         path: z.string().optional().describe('Local file path (stdio server only).'),
+        confirm_upload: inventionSchema.confirm_upload,
+        allow_dir: inventionSchema.allow_dir,
       },
     },
     async (args) =>

@@ -1,0 +1,83 @@
+# Patent PreCheck — GitHub Actions workflow (copy to .github/workflows/patent-precheck.yml)
+# Public path: runs npx @patentprecheck/mcp (no private-repo action pin required).
+# Docs: https://patentprecheck.com/integrations#github-actions
+name: Patent PreCheck
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '**.ts'
+      - '**.tsx'
+      - '**.js'
+      - '**.mjs'
+      - '**.py'
+      - '**.go'
+      - '**.rs'
+
+jobs:
+  patentability:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Patentability score
+        env:
+          # Optional: set to a number (0–100) to fail the job below threshold
+          PPC_MIN_SCORE: ''
+          PPC_TIER: free
+          # API accepts: none | assistant | significant | unsure
+          PRECHECK_AI_ASSISTANCE: assistant
+          # When true, soft-fail rate-limit / free-score email gate (exit 2)
+          PPC_SOFT_FAIL_RATE_LIMIT: 'true'
+          # PR base SHA from the event (avoids shallow-fetch merge-base breakage)
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          TARGET=""
+          # Prefer a source file changed in this PR when available
+          if [ -n "${BASE_SHA:-}" ]; then
+            TARGET=$(git diff --name-only --diff-filter=AM "${BASE_SHA}...HEAD" -- \
+              '*.ts' '*.tsx' '*.js' '*.mjs' '*.py' '*.go' '*.rs' \
+              | grep -Ev '(^|/)(node_modules|dist|test|tests|__tests__)(/|$)' \
+              | head -n 1 || true)
+          fi
+          if [ -z "${TARGET:-}" ] || [ ! -f "$TARGET" ]; then
+            TARGET=$(find . -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.py' -o -name '*.go' -o -name '*.rs' \) \
+              ! -path './node_modules/*' ! -path '*/node_modules/*' \
+              ! -path './.git/*' ! -path './dist/*' ! -path '*/dist/*' \
+              ! -path '*/test/*' ! -path '*/tests/*' ! -path '*/__tests__/*' \
+              -print -quit)
+          fi
+          if [ -z "$TARGET" ]; then
+            echo "No source file found to analyze; skipping."
+            exit 0
+          fi
+          echo "Patent PreCheck analyzing: $TARGET"
+          # --allow-dir / --yes required on @patentprecheck/mcp@0.4.4+
+          ARGS=(score "$TARGET" --format json --tier "${PPC_TIER:-free}" --allow-dir . --yes)
+          if [ -n "${PPC_MIN_SCORE:-}" ]; then
+            ARGS+=(--min-score "$PPC_MIN_SCORE")
+          fi
+          set +e
+          OUT=$(mktemp)
+          PRECHECK_AI_ASSISTANCE="${PRECHECK_AI_ASSISTANCE:-assistant}" npx -y @patentprecheck/mcp@0.4.4 "${ARGS[@]}" > "$OUT" 2>stderr.log
+          CODE=$?
+          cat stderr.log >&2
+          if [ "$CODE" -ne 0 ]; then
+            # Match last non-progress stderr line (error text), not Uploading/Analyzing lines.
+            if [ "$CODE" -eq 2 ] && [ "${PPC_SOFT_FAIL_RATE_LIMIT:-true}" = "true" ] \
+              && grep -Ev '^(Uploading|Analyzing) ' stderr.log | tail -n 1 | grep -Eiq '(HTTP 429|\(429\)|too many (analysis )?requests|rate[ -]limit|requires your email|email and consent|confirm your email)'; then
+              echo "Analyze returned expected free-tier gate (exit 2) — not failing job."
+              exit 0
+            fi
+            exit "$CODE"
+          fi
+          SCORE=$(node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(d.patentability_score ?? '')" "$OUT")
+          echo "Patentability score: ${SCORE:-unknown}"

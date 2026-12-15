@@ -1,24 +1,38 @@
 // Resolve invention text from MCP tool arguments (inline code or local path).
 
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { MIN_CODE_CHARS } from './api.js';
+import { resolveAllowedFilePath } from './paths.js';
 
 /**
- * @returns {Promise<{ ok: true, text: string, filename: string | undefined } | { ok: false, error: string }>}
+ * @returns {Promise<{ ok: true, text: string, filename: string | undefined, bytes: number } | { ok: false, error: string }>}
  */
-export async function resolveInventionInput({ code, path: filePath, filename } = {}) {
+export async function resolveInventionInput({
+  code,
+  path: filePath,
+  filename,
+  allowDir,
+  allow_dir,
+} = {}) {
   let text = typeof code === 'string' ? code : '';
   let name = typeof filename === 'string' ? filename : undefined;
+  let bytes = text ? Buffer.byteLength(text, 'utf8') : 0;
 
   if (!text && filePath) {
+    const allowed = resolveAllowedFilePath(filePath, { allowDir: allowDir || allow_dir });
+    if (!allowed.ok) return allowed;
     try {
-      text = await readFile(filePath, 'utf8');
+      const info = await stat(allowed.path);
+      bytes = info.size;
+      text = await readFile(allowed.path, 'utf8');
     } catch (err) {
       return { ok: false, error: `Could not read file "${filePath}": ${err.message}` };
     }
-    if (!name) name = path.basename(filePath);
+    if (!name) name = path.basename(allowed.path);
+  } else if (text) {
+    bytes = Buffer.byteLength(text, 'utf8');
   }
 
   if (!text || text.trim().length < MIN_CODE_CHARS) {
@@ -28,5 +42,5 @@ export async function resolveInventionInput({ code, path: filePath, filename } =
     };
   }
 
-  return { ok: true, text, filename: name };
+  return { ok: true, text, filename: name, bytes };
 }

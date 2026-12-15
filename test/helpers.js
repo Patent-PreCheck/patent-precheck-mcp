@@ -13,10 +13,10 @@ export const BIN = path.join(here, '..', 'bin', 'precheck.js');
 // A canned analyze payload that exercises every branch of renderScoreText.
 export const SAMPLE_RESULT = {
   patentability_score: 72,
-  patentability_band_label: 'Close to Ready',
+  patentability_band_label: 'Promising',
   patentability_held_back_by: 'novelty',
   filing_readiness_score: 65,
-  filing_readiness_band_label: 'Building',
+  filing_readiness_band_label: 'Close to ready',
   technology_domain: 'Distributed Systems',
   pillar_scores: {
     eligibility: 80,
