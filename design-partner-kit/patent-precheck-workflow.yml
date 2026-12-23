@@ -1,6 +1,10 @@
 # Patent PreCheck — GitHub Actions workflow (copy to .github/workflows/patent-precheck.yml)
 # Public path: runs npx @patentprecheck/mcp (no private-repo action pin required).
 # Docs: https://patentprecheck.com/integrations#github-actions
+# Updated 2026-12-22: the job now fails whenever a score could not be obtained.
+# Copies from before that date can pass without a score, so replace them.
+# Set the PRECHECK_EMAIL and PRECHECK_AGREE_TO_EMAILS repository variables first (see below).
+# To report without blocking, add "continue-on-error: true" to the score step.
 name: Patent PreCheck
 
 on:
@@ -29,55 +33,132 @@ jobs:
 
       - name: Patentability score
         env:
+          # Required: a free score needs your email and consent. Add both as repository
+          # variables. Set PRECHECK_AGREE_TO_EMAILS to yes if you agree to the wording at
+          # https://patentprecheck.com/integrations#email-consent
+          # Each email gets 5 free scores in total, and each run on new code uses one.
+          PRECHECK_EMAIL: ${{ vars.PRECHECK_EMAIL }}
+          PRECHECK_AGREE_TO_EMAILS: ${{ vars.PRECHECK_AGREE_TO_EMAILS }}
           # Optional: set to a number (0–100) to fail the job below threshold
           PPC_MIN_SCORE: ''
           PPC_TIER: free
           # API accepts: none | assistant | significant | unsure
           PRECHECK_AI_ASSISTANCE: assistant
-          # When true, soft-fail rate-limit / free-score email gate (exit 2)
-          PPC_SOFT_FAIL_RATE_LIMIT: 'true'
+          # Optional: files to score, one per line. Each file uses one scan.
+          # Empty = the first source file changed in the PR.
+          PPC_PATHS: ''
           # PR base SHA from the event (avoids shallow-fetch merge-base breakage)
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          TARGET=""
+          MIN="${PPC_MIN_SCORE:-}"; TIER="${PPC_TIER:-free}"
+          TARGETS="${PPC_PATHS:-}"
           # Prefer a source file changed in this PR when available
-          if [ -n "${BASE_SHA:-}" ]; then
-            TARGET=$(git diff --name-only --diff-filter=AM "${BASE_SHA}...HEAD" -- \
+          if [ -z "$TARGETS" ] && [ -n "${BASE_SHA:-}" ]; then
+            CHANGED=$(git -c core.quotePath=false diff --name-only --diff-filter=AM "${BASE_SHA}...HEAD" -- \
               '*.ts' '*.tsx' '*.js' '*.mjs' '*.py' '*.go' '*.rs' \
-              | grep -Ev '(^|/)(node_modules|dist|test|tests|__tests__)(/|$)' \
-              | head -n 1 || true)
+              | grep -Ev '(^|/)(node_modules|dist|test|tests|__tests__)(/|$)' || true)
+            TARGETS=${CHANGED%%$'\n'*}
+            COUNT=$(printf '%s' "$CHANGED" | grep -c '' || true)
+            if [ "$COUNT" -gt 1 ]; then
+              echo "::notice title=Patent PreCheck::Scoring 1 of $COUNT changed source files. List files in PPC_PATHS to score more."
+            fi
           fi
-          if [ -z "${TARGET:-}" ] || [ ! -f "$TARGET" ]; then
-            TARGET=$(find . -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.py' -o -name '*.go' -o -name '*.rs' \) \
+          if [ -z "$TARGETS" ]; then
+            TARGETS=$(find . -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.py' -o -name '*.go' -o -name '*.rs' \) \
               ! -path './node_modules/*' ! -path '*/node_modules/*' \
               ! -path './.git/*' ! -path './dist/*' ! -path '*/dist/*' \
               ! -path '*/test/*' ! -path '*/tests/*' ! -path '*/__tests__/*' \
               -print -quit)
           fi
-          if [ -z "$TARGET" ]; then
-            echo "No source file found to analyze; skipping."
-            exit 0
+          PRECHECK=(npx -y @patentprecheck/mcp@0.5.0)
+
+          # BEGIN score step (identical in the action and the downloadable workflow)
+          # Every file needs a real score. Without one the check fails, because a
+          # refusal or an outage says nothing about the code.
+          # Exit codes: 0 passed, 2 no score, 3 not eligible (§101), 4 below minimum.
+          annotate() {
+            printf '::%s title=Patent PreCheck::%s\n' "$1" "$(printf '%s' "$2" | tr '\r\n' '  ' | sed 's/%/%25/g')"
+          }
+          if [ -n "$MIN" ] && ! [[ "$MIN" =~ ^(100(\.0+)?|[0-9]{1,2}(\.[0-9]+)?)$ ]]; then
+            annotate error "The minimum score must be a number from 0 to 100, not \"$MIN\"."
+            exit 2
           fi
-          echo "Patent PreCheck analyzing: $TARGET"
-          # --allow-dir / --yes required on @patentprecheck/mcp@0.4.4+
-          ARGS=(score "$TARGET" --format json --tier "${PPC_TIER:-free}" --allow-dir . --yes)
-          if [ -n "${PPC_MIN_SCORE:-}" ]; then
-            ARGS+=(--min-score "$PPC_MIN_SCORE")
-          fi
-          set +e
-          OUT=$(mktemp)
-          PRECHECK_AI_ASSISTANCE="${PRECHECK_AI_ASSISTANCE:-assistant}" npx -y @patentprecheck/mcp@0.4.4 "${ARGS[@]}" > "$OUT" 2>stderr.log
-          CODE=$?
-          cat stderr.log >&2
-          if [ "$CODE" -ne 0 ]; then
-            # Match last non-progress stderr line (error text), not Uploading/Analyzing lines.
-            if [ "$CODE" -eq 2 ] && [ "${PPC_SOFT_FAIL_RATE_LIMIT:-true}" = "true" ] \
-              && grep -Ev '^(Uploading|Analyzing) ' stderr.log | tail -n 1 | grep -Eiq '(HTTP 429|\(429\)|too many (analysis )?requests|rate[ -]limit|requires your email|email and consent|confirm your email)'; then
-              echo "Analyze returned expected free-tier gate (exit 2) — not failing job."
-              exit 0
+          TOTAL=0; SCORED=0; UNSCORED=0; INELIGIBLE=0; BELOW=0; LOW_SCORE=""; LOW_FILE=""
+          while IFS= read -r TARGET; do
+            [ -n "$TARGET" ] || continue
+            TOTAL=$((TOTAL + 1))
+            if [ ! -f "$TARGET" ]; then
+              UNSCORED=$((UNSCORED + 1))
+              annotate error "No score for $TARGET: no source file was found there."
+              continue
             fi
-            exit "$CODE"
+            echo "Patent PreCheck analyzing: $TARGET"
+            OUT=$(mktemp); ERR=$(mktemp); CODE=0
+            "${PRECHECK[@]}" score "$TARGET" --format json --tier "$TIER" --allow-dir . --yes \
+              > "$OUT" 2> "$ERR" < /dev/null || CODE=$?
+            cat "$ERR" >&2
+            # Prints "<verdict> <score>". Anything but a clear result is "none".
+            RESULT=$(node -e '
+              const [out, code, min] = process.argv.slice(1);
+              let data = null;
+              try { data = JSON.parse(require("fs").readFileSync(out, "utf8")); } catch {}
+              const score = data ? data.patentability_score : null;
+              let verdict = "none";
+              if ((code === "0" || code === "3") && data && data.gate_passed === false) verdict = "ineligible";
+              else if (code === "0" && typeof score === "number" && score >= 0 && score <= 100) {
+                verdict = min !== "" && score < Number(min) ? "below" : "pass";
+              }
+              console.log(verdict, verdict === "pass" || verdict === "below" ? score : "");
+            ' "$OUT" "$CODE" "$MIN")
+            VERDICT=${RESULT%% *}; SCORE=${RESULT#* }
+            case "$VERDICT" in
+              pass | below)
+                SCORED=$((SCORED + 1))
+                echo "$TARGET: $SCORE/100"
+                if [ -z "$LOW_SCORE" ] || node -e 'process.exit(Number(process.argv[1]) < Number(process.argv[2]) ? 0 : 1)' "$SCORE" "$LOW_SCORE"; then
+                  LOW_SCORE=$SCORE; LOW_FILE=$TARGET
+                fi
+                if [ "$VERDICT" = below ]; then
+                  BELOW=$((BELOW + 1))
+                  annotate error "$TARGET scored $SCORE, below the minimum of $MIN."
+                fi
+                ;;
+              ineligible)
+                INELIGIBLE=$((INELIGIBLE + 1))
+                annotate error "$TARGET was found not to be eligible subject matter (§101), so it has no score."
+                ;;
+              *)
+                UNSCORED=$((UNSCORED + 1))
+                if [ "$CODE" -eq 0 ]; then
+                  REASON="the response had no usable patentability score."
+                else
+                  REASON=$(grep -Ev '^(Uploading |Analyzing |npm (notice|warn))|^[[:space:]]*$' "$ERR" | tail -n 1 || true)
+                fi
+                annotate error "No score for $TARGET: ${REASON:-the scoring command failed with exit code $CODE.}"
+                ;;
+            esac
+          done <<< "$TARGETS"
+          STATUS=0
+          if [ "$TOTAL" -eq 0 ]; then
+            if [ -n "$MIN" ]; then
+              annotate error "No source file was found, so the minimum score of $MIN could not be checked."
+              STATUS=2
+            else
+              annotate notice "No source file was found, so nothing was scored."
+            fi
+          else
+            echo "Patent PreCheck: $SCORED of $TOTAL files scored."
+            [ -z "$LOW_FILE" ] || echo "Lowest score: $LOW_SCORE/100 ($LOW_FILE)"
+            if [ "$UNSCORED" -gt 0 ]; then
+              echo "The check failed because $UNSCORED could not be scored. That is not a verdict on the code."
+              STATUS=2
+            elif [ "$INELIGIBLE" -gt 0 ]; then
+              STATUS=3
+            elif [ "$BELOW" -gt 0 ]; then
+              STATUS=4
+            fi
           fi
-          SCORE=$(node -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(d.patentability_score ?? '')" "$OUT")
-          echo "Patentability score: ${SCORE:-unknown}"
+          # END score step
+
+          exit "$STATUS"

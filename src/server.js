@@ -12,6 +12,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
+import { EMAIL_CONSENT_TEXT } from './consent.js';
 import { handleMcpTool } from './tool_handlers.js';
 
 function readPkgVersion() {
@@ -47,6 +48,18 @@ export function buildServer(version = readPkgVersion()) {
       .describe(
         'Must be true after you show the user the filename + size and they say yes. Nothing is uploaded without it.',
       ),
+    email: z
+      .string()
+      .optional()
+      .describe(
+        'The user\u2019s own email address, as they gave it to you. Required for a free score unless they set PRECHECK_EMAIL. Never guess it.',
+      ),
+    agree_to_emails: z
+      .boolean()
+      .optional()
+      .describe(
+        `True only after the user has seen and agreed to: "${EMAIL_CONSENT_TEXT}" Never set it without asking.`,
+      ),
     tier: tierSchema.describe('Analysis tier. Defaults to free.'),
     invention_kind: z
       .enum(['software', 'physical', 'process', 'unsure'])
@@ -64,7 +77,9 @@ export function buildServer(version = readPkgVersion()) {
         'Run a prior-art density / risk-profile pre-check on source code or an invention description. ' +
         'Returns pillar scores, band, opportunities to thicken the technical description, prior-art count, ' +
         'rejection patterns, and legal context when available. Show filename + size, get user yes, then ' +
-        'set confirm_upload: true. Provide `code` or `path` (path requires allow_dir).',
+        'set confirm_upload: true. A free score also needs the user\u2019s email and their agreement to our emails ' +
+        '(email, agree_to_emails); the report is saved and emailed to them. ' +
+        'Provide `code` or `path` (path requires allow_dir).',
       inputSchema: { ...inventionSchema },
     },
     async (args) => handleMcpTool('precheck_score', args, { allowPath: true, medium: 'ai-agent' }),
@@ -115,6 +130,9 @@ export function buildServer(version = readPkgVersion()) {
         allow_dir: inventionSchema.allow_dir,
         filename: inventionSchema.filename,
         confirm_upload: inventionSchema.confirm_upload,
+        email: inventionSchema.email,
+        agree_to_emails: inventionSchema.agree_to_emails,
+        invention_kind: inventionSchema.invention_kind,
       },
     },
     async (args) =>

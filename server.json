@@ -3,13 +3,13 @@
   "name": "io.github.Patent-PreCheck/patent-precheck",
   "title": "Patent PreCheck",
   "description": "Keyless 12-tool prior-art MCP: USPTO pillar scores; hosted at patentprecheck.com/mcp.",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "websiteUrl": "https://patentprecheck.com/integrations",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@patentprecheck/mcp",
-      "version": "0.4.4",
+      "version": "0.5.0",
       "transport": {
         "type": "stdio"
       },

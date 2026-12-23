@@ -10,7 +10,13 @@ import {
   reviewSignupUrl,
   MIN_CODE_CHARS,
 } from './api.js';
-import { consentDeniedMessage, isUploadConfirmed } from './consent.js';
+import {
+  EMAIL_CONSENT_TEXT,
+  consentDeniedMessage,
+  emailConsentNeededMessage,
+  isUploadConfirmed,
+  resolveEmailConsent,
+} from './consent.js';
 import { resolveInventionInput } from './input.js';
 import { suggestCpcCodes } from './cpc_suggest.js';
 import {
@@ -25,10 +31,15 @@ import {
   renderDeliverablesText,
   renderPatentLookupText,
   renderPatentCompareText,
+  savedReportLine,
 } from './render.js';
 
 function textResult(text, { isError = false } = {}) {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
+}
+
+function scoringResult(text, data) {
+  return textResult([text, savedReportLine(data)].filter(Boolean).join('\n\n'));
 }
 
 function upgradeHint(medium) {
@@ -43,7 +54,7 @@ function analyzeErrorResult(error, medium) {
   return textResult(`Patent PreCheck error: ${error}${hint}`, { isError: true });
 }
 
-async function resolveWithConsent(a, { allowPath }) {
+async function resolveWithConsent(a, { allowPath, emailConsent = null }) {
   const needsPath = allowPath && !a.code && a.path;
   const resolved = needsPath
     ? await resolveInventionInput({
@@ -56,47 +67,70 @@ async function resolveWithConsent(a, { allowPath }) {
         filename: a.filename,
       });
   if (!resolved.ok) return { ok: false, result: textResult(resolved.error, { isError: true }) };
+  const missing = [];
   if (!isUploadConfirmed(a.confirm_upload)) {
-    return {
-      ok: false,
-      result: textResult(
-        consentDeniedMessage({ filename: resolved.filename, bytes: resolved.bytes }),
-        { isError: true },
-      ),
-    };
+    missing.push(consentDeniedMessage({ filename: resolved.filename, bytes: resolved.bytes }));
+  }
+  if (emailConsent && !emailConsent.ok) missing.push(emailConsentNeededMessage());
+  if (missing.length) {
+    return { ok: false, result: textResult(missing.join('\n\n'), { isError: true }) };
   }
   return { ok: true, text: resolved.text, filename: resolved.filename, bytes: resolved.bytes };
 }
 
-async function runAgentAnalyze({
-  code,
-  path: filePath,
-  filename,
-  tier,
-  priorArtLimit,
-  allowPath,
-  inventionKind,
-  confirm_upload,
-  allow_dir,
-  allowDir,
-}) {
-  const resolved = await resolveWithConsent(
-    { code, path: filePath, filename, confirm_upload, allow_dir, allowDir },
-    { allowPath },
-  );
+/** Shared by the four scoring tools. Sends nothing without upload and email consent. */
+async function runAnalyze(a, { allowPath, medium, callerHeaders, fromBrowser, priorArtLimit }) {
+  if (fromBrowser) {
+    return {
+      ok: false,
+      result: textResult(
+        'Nothing was sent. A web page cannot request a free score here. ' +
+          'Get your score at https://patentprecheck.com/analyze, or connect an AI agent to this server.',
+        { isError: true },
+      ),
+    };
+  }
+  const emailConsent = resolveEmailConsent({
+    email: a.email,
+    agree: a.agree_to_emails,
+    useEnv: !callerHeaders,
+  });
+  const resolved = await resolveWithConsent(a, { allowPath, emailConsent });
   if (!resolved.ok) return resolved;
-
+  const filename = resolved.filename || a.filename;
   const { ok, data, error } = await callAnalyze({
     code: resolved.text,
-    filename: resolved.filename,
-    tier,
-    inventionKind,
+    filename,
+    tier: a.tier,
+    inventionKind: a.invention_kind,
     agentInsights: true,
     priorArtLimit,
+    email: emailConsent.email,
+    agreeToEmails: true,
+    callerHeaders,
   });
-  if (!ok) return { ok: false, result: analyzeErrorResult(error, 'ai-agent') };
-  return { ok: true, data, filename: resolved.filename };
+  if (!ok) return { ok: false, result: analyzeErrorResult(error, medium) };
+  return { ok: true, data, filename };
 }
+
+const EMAIL_PROPERTIES = {
+  email: {
+    type: 'string',
+    description: 'The user\u2019s own email address, as they gave it to you. Never guess it.',
+  },
+  agree_to_emails: {
+    type: 'boolean',
+    description:
+      `True only after the user has seen and agreed to: "${EMAIL_CONSENT_TEXT}" ` +
+      'Never set it without asking.',
+  },
+};
+const INVENTION_KIND_PROPERTY = {
+  type: 'string',
+  enum: ['software', 'physical', 'process', 'unsure'],
+  description:
+    'Optional invention category. Use the same value in every scoring tool so they share one free scan.',
+};
 
 /** JSON Schema tool definitions for the hosted HTTP MCP server. */
 export const HTTP_TOOL_SCHEMAS = [
@@ -109,8 +143,9 @@ export const HTTP_TOOL_SCHEMAS = [
       '(\u00a7101 eligibility, \u00a7102 novelty, \u00a7103 non-obviousness, \u00a7101 utility), a ' +
       'separate \u00a7112 filing-readiness signal, the band (Concerning \u2192 Strong), the ' +
       'pillar that holds the band back, opportunities to thicken the technical description, and a count of ' +
-      'prior-art matches consulted. Show filename + size and get user yes, then pass confirm_upload: true. ' +
-      'Pass the text inline via `code`.',
+      'prior-art matches consulted. Before calling: show filename + size and get a yes (confirm_upload), and ask ' +
+      'for the user\u2019s email and agreement to our emails (email, agree_to_emails). The report is saved and ' +
+      'emailed to them. Pass the text inline via `code`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -136,8 +171,9 @@ export const HTTP_TOOL_SCHEMAS = [
           enum: ['software', 'physical', 'process', 'unsure'],
           description: 'Optional invention category. Sets language and scoring prompts. Prior-art math still follows the disclosure.',
         },
+        ...EMAIL_PROPERTIES,
       },
-      required: ['code', 'confirm_upload'],
+      required: ['code', 'confirm_upload', 'email', 'agree_to_emails'],
       additionalProperties: false,
     },
   },
@@ -147,7 +183,7 @@ export const HTTP_TOOL_SCHEMAS = [
     description:
       'Return the closest prior-art matches consulted for an invention (titles, sources, ' +
       'similarity scores, URLs). Runs the same analyze pipeline as precheck_score but focuses ' +
-      'on retrieval results. Pass invention text via `code`.',
+      'on retrieval results. With the same code and email on the same day it does not use another free scan.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -168,8 +204,10 @@ export const HTTP_TOOL_SCHEMAS = [
           enum: ['free', 'paid_review', 'enterprise'],
           description: 'Analysis tier. Defaults to free.',
         },
+        ...EMAIL_PROPERTIES,
+        invention_kind: INVENTION_KIND_PROPERTY,
       },
-      required: ['code', 'confirm_upload'],
+      required: ['code', 'confirm_upload', 'email', 'agree_to_emails'],
       additionalProperties: false,
     },
   },
@@ -194,8 +232,10 @@ export const HTTP_TOOL_SCHEMAS = [
           enum: ['free', 'paid_review', 'enterprise'],
           description: 'Analysis tier. Defaults to free.',
         },
+        ...EMAIL_PROPERTIES,
+        invention_kind: INVENTION_KIND_PROPERTY,
       },
-      required: ['code', 'confirm_upload'],
+      required: ['code', 'confirm_upload', 'email', 'agree_to_emails'],
       additionalProperties: false,
     },
   },
@@ -214,8 +254,10 @@ export const HTTP_TOOL_SCHEMAS = [
           type: 'boolean',
           description: 'Required true after the user confirms filename + size.',
         },
+        ...EMAIL_PROPERTIES,
+        invention_kind: INVENTION_KIND_PROPERTY,
       },
-      required: ['code', 'confirm_upload'],
+      required: ['code', 'confirm_upload', 'email', 'agree_to_emails'],
       additionalProperties: false,
     },
   },
@@ -388,10 +430,18 @@ export const HTTP_TOOL_SCHEMAS = [
 ];
 
 /**
- * @param {{ allowPath?: boolean, medium?: string }} options
+ * `callerHeaders` is passed only by the hosted endpoint: headers that identify
+ * its caller to our other functions. Settings in that server's environment are
+ * then ignored, because they are not the caller's.
+ * @param {{ allowPath?: boolean, medium?: string, callerHeaders?: object }} options
  */
-export async function handleMcpTool(name, args, { allowPath = false, medium = 'ai-agent' } = {}) {
+export async function handleMcpTool(
+  name,
+  args,
+  { allowPath = false, medium = 'ai-agent', callerHeaders, fromBrowser = false } = {},
+) {
   const a = args || {};
+  const scoring = { allowPath, medium, callerHeaders, fromBrowser };
 
   if (name === 'precheck_pillars') {
     return textResult(renderPillarsReference());
@@ -414,18 +464,10 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
   }
 
   if (name === 'precheck_score') {
-    const resolved = await resolveWithConsent(a, { allowPath });
-    if (!resolved.ok) return resolved.result;
-    const { ok, data, error } = await callAnalyze({
-      code: resolved.text,
-      filename: resolved.filename || a.filename,
-      tier: a.tier,
-      inventionKind: a.invention_kind,
-      agentInsights: true,
-    });
-    if (!ok) return analyzeErrorResult(error, medium);
-    const summary = renderScoreText(data, { filename: resolved.filename || a.filename, medium });
-    const compact = JSON.stringify(data);
+    const run = await runAnalyze(a, scoring);
+    if (!run.ok) return run.result;
+    const summary = renderScoreText(run.data, { filename: run.filename, medium });
+    const compact = JSON.stringify(run.data);
     return {
       content: [
         { type: 'text', text: summary },
@@ -436,50 +478,21 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
 
   if (name === 'precheck_prior_art') {
     const limit = Number.isFinite(Number(a.limit)) ? Number(a.limit) : 8;
-    const run = await runAgentAnalyze({
-      code: a.code,
-      path: a.path,
-      filename: a.filename,
-      tier: a.tier,
-      priorArtLimit: limit,
-      allowPath,
-      inventionKind: a.invention_kind,
-      confirm_upload: a.confirm_upload,
-      allow_dir: a.allow_dir,
-      allowDir: a.allowDir,
-    });
+    const run = await runAnalyze(a, { ...scoring, priorArtLimit: limit });
     if (!run.ok) return run.result;
-    return textResult(renderPriorArtText(run.data, { filename: run.filename, limit }));
+    return scoringResult(renderPriorArtText(run.data, { filename: run.filename, limit }), run.data);
   }
 
   if (name === 'precheck_rejection_patterns') {
-    const run = await runAgentAnalyze({
-      code: a.code,
-      path: a.path,
-      filename: a.filename,
-      tier: a.tier,
-      allowPath,
-      inventionKind: a.invention_kind,
-      confirm_upload: a.confirm_upload,
-      allow_dir: a.allow_dir,
-      allowDir: a.allowDir,
-    });
+    const run = await runAnalyze(a, scoring);
     if (!run.ok) return run.result;
-    return textResult(renderRejectionPatternsText(run.data, { filename: run.filename }));
+    return scoringResult(renderRejectionPatternsText(run.data, { filename: run.filename }), run.data);
   }
 
   if (name === 'precheck_legal_context') {
-    const run = await runAgentAnalyze({
-      code: a.code,
-      path: a.path,
-      filename: a.filename,
-      allowPath,
-      confirm_upload: a.confirm_upload,
-      allow_dir: a.allow_dir,
-      allowDir: a.allowDir,
-    });
+    const run = await runAnalyze(a, scoring);
     if (!run.ok) return run.result;
-    return textResult(renderLegalContextText(run.data, { filename: run.filename }));
+    return scoringResult(renderLegalContextText(run.data, { filename: run.filename }), run.data);
   }
 
   if (name === 'precheck_search_corpus') {
@@ -492,6 +505,7 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       tier: a.tier,
       limit,
       inventionKind: a.invention_kind,
+      callerHeaders,
     });
     if (!ok) return textResult(`Patent PreCheck error: ${error}`, { isError: true });
     return textResult(renderCorpusSearchText(data, { filename: resolved.filename, limit }));
@@ -525,6 +539,7 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       action: 'status',
       reportId,
       sessionKey,
+      callerHeaders,
     });
     if (!ok) return textResult(`Session status error: ${error}`, { isError: true });
     return textResult(renderSessionStatusText(data));
@@ -551,7 +566,11 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       return textResult('patent_id is required (e.g. US1234567B2).', { isError: true });
     }
     const includeGrantText = a.include_grant_text !== false;
-    const { ok, data, error } = await callLookupPatent({ patentId, includeGrantText });
+    const { ok, data, error } = await callLookupPatent({
+      patentId,
+      includeGrantText,
+      callerHeaders,
+    });
     if (!ok) return textResult(`Patent PreCheck error: ${error}`, { isError: true });
     return textResult(renderPatentLookupText(data));
   }
@@ -567,6 +586,7 @@ export async function handleMcpTool(name, args, { allowPath = false, medium = 'a
       code: resolved.text,
       patentId,
       filename: resolved.filename,
+      callerHeaders,
     });
     if (!ok) return textResult(`Patent PreCheck error: ${error}`, { isError: true });
     return textResult(renderPatentCompareText(data, { filename: resolved.filename }));

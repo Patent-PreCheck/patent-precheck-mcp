@@ -79,10 +79,12 @@ export function defaultAiAssistance() {
 
 export const MIN_CODE_CHARS = 10;
 
-function clientHeaders() {
+// `callerHeaders` comes from the hosted endpoint and identifies its caller. A
+// local install identifies itself with its saved client id.
+function clientHeaders(callerHeaders) {
   return {
     'Content-Type': 'application/json',
-    'x-ppc-client': loadOrCreateClientId(),
+    ...(callerHeaders || { 'x-ppc-client': loadOrCreateClientId() }),
   };
 }
 
@@ -91,7 +93,8 @@ function prepareInventionText(code) {
 }
 
 /**
- * Call the hosted analyze endpoint.
+ * Call the hosted analyze endpoint. A free score needs `email` plus
+ * `agreeToEmails: true`; pass true only when that person has agreed.
  * @returns {Promise<{ok: boolean, status: number, data: any, error: string|null}>}
  */
 export async function callAnalyze({
@@ -102,6 +105,9 @@ export async function callAnalyze({
   inventionKind,
   agentInsights = false,
   priorArtLimit,
+  email,
+  agreeToEmails,
+  callerHeaders,
   timeoutMs = 60000,
 } = {}) {
   if (typeof code !== 'string' || code.trim().length < MIN_CODE_CHARS) {
@@ -118,7 +124,12 @@ export async function callAnalyze({
     filename: filename || 'invention.txt',
     tier: tier || defaultTier(),
     ai_assistance_declared: aiAssistance || defaultAiAssistance(),
+    source: 'mcp',
   };
+  if (email && agreeToEmails === true) {
+    body.email = email;
+    body.agree_to_emails = true;
+  }
   if (inventionKind) body.invention_kind_declared = inventionKind;
   if (agentInsights) {
     body.agent_insights = true;
@@ -133,7 +144,7 @@ export async function callAnalyze({
   try {
     res = await fetch(apiUrl(), {
       method: 'POST',
-      headers: clientHeaders(),
+      headers: clientHeaders(callerHeaders),
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -197,14 +208,14 @@ export function reviewSignupUrl({ medium = 'cli', promo, access, reportId, email
   return `${base}#access=${encodeURIComponent(token)}`;
 }
 
-async function postJson(url, body, { timeoutMs = 45000, extraHeaders = {} } = {}) {
+async function postJson(url, body, { timeoutMs = 45000, extraHeaders = {}, callerHeaders } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { ...clientHeaders(), ...extraHeaders },
+      headers: { ...clientHeaders(callerHeaders), ...extraHeaders },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -244,6 +255,7 @@ export async function callSearchCorpus({
   tier: _ignoredTier,
   limit,
   inventionKind,
+  callerHeaders,
   timeoutMs = 30000,
 } = {}) {
   if (typeof code !== 'string' || code.trim().length < MIN_CODE_CHARS) {
@@ -265,11 +277,16 @@ export async function callSearchCorpus({
       ...(Number.isFinite(Number(limit)) ? { limit: Number(limit) } : {}),
       ...(inventionKind ? { invention_kind_declared: inventionKind } : {}),
     },
-    { timeoutMs },
+    { timeoutMs, callerHeaders },
   );
 }
 
-export async function callLookupPatent({ patentId, includeGrantText = true, timeoutMs = 30000 } = {}) {
+export async function callLookupPatent({
+  patentId,
+  includeGrantText = true,
+  callerHeaders,
+  timeoutMs = 30000,
+} = {}) {
   const id = typeof patentId === 'string' ? patentId.trim() : '';
   if (!id) {
     return { ok: false, status: 0, data: null, error: 'patent_id is required (e.g. US1234567B2).' };
@@ -277,11 +294,17 @@ export async function callLookupPatent({ patentId, includeGrantText = true, time
   return postJson(
     lookupPatentUrl(),
     { patent_id: id, include_grant_text: includeGrantText },
-    { timeoutMs },
+    { timeoutMs, callerHeaders },
   );
 }
 
-export async function callCompareToPatent({ code, patentId, filename, timeoutMs = 45000 } = {}) {
+export async function callCompareToPatent({
+  code,
+  patentId,
+  filename,
+  callerHeaders,
+  timeoutMs = 45000,
+} = {}) {
   if (typeof code !== 'string' || code.trim().length < MIN_CODE_CHARS) {
     return {
       ok: false,
@@ -301,11 +324,17 @@ export async function callCompareToPatent({ code, patentId, filename, timeoutMs 
       patent_id: id,
       filename: filename || 'invention.txt',
     },
-    { timeoutMs },
+    { timeoutMs, callerHeaders },
   );
 }
 
-export async function callReviewSession({ action, reportId, sessionKey, timeoutMs = 30000 } = {}) {
+export async function callReviewSession({
+  action,
+  reportId,
+  sessionKey,
+  callerHeaders,
+  timeoutMs = 30000,
+} = {}) {
   if (!reportId || !sessionKey) {
     return {
       ok: false,
@@ -321,6 +350,6 @@ export async function callReviewSession({ action, reportId, sessionKey, timeoutM
       report_id: reportId,
       session_key: sessionKey,
     },
-    { timeoutMs, extraHeaders: { 'x-session-key': sessionKey } },
+    { timeoutMs, callerHeaders, extraHeaders: { 'x-session-key': sessionKey } },
   );
 }

@@ -53,6 +53,22 @@ test('stdio listed schemas include confirm_upload on every resolveWithConsent to
   }
 });
 
+test('scoring tools advertise the email and consent fields', async () => {
+  const { responses } = await runMcp([INIT, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
+  const stdioTools = responses.find((row) => row.id === 2).result.tools;
+  for (const name of UPLOAD_TOOLS.slice(0, 4)) {
+    const hosted = HTTP_TOOL_SCHEMAS.find((item) => item.name === name).inputSchema;
+    assert.ok(hosted.required.includes('email'), name);
+    assert.ok(hosted.required.includes('agree_to_emails'), name);
+    const stdio = stdioTools.find((item) => item.name === name).inputSchema;
+    for (const schema of [hosted, stdio]) {
+      assert.match(schema.properties.agree_to_emails.description, /I agree to receive my free score/);
+      assert.equal(schema.properties.agree_to_emails.default, undefined);
+      assert.ok(schema.properties.invention_kind, `${name} invention_kind`);
+    }
+  }
+});
+
 test('schema-faithful confirm_upload:true reaches the hosted analyze path', async () => {
   const stub = await startStub();
   try {
@@ -65,7 +81,12 @@ test('schema-faithful confirm_upload:true reaches the hosted analyze path', asyn
           method: 'tools/call',
           params: {
             name: 'precheck_legal_context',
-            arguments: { code: 'A novel distributed rate limiter using a probabilistic sketch.', confirm_upload: true },
+            arguments: {
+              code: 'A novel distributed rate limiter using a probabilistic sketch.',
+              confirm_upload: true,
+              email: 'inventor@example.com',
+              agree_to_emails: true,
+            },
           },
         },
       ],

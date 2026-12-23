@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { callAnalyze, reviewSignupUrl } from '../src/api.js';
-import { confirmCliUpload } from '../src/consent.js';
+import { EMAIL_CONSENT_TEXT, confirmCliEmail, confirmCliUpload } from '../src/consent.js';
 import { formatByteSize, resolveAllowedFilePath } from '../src/paths.js';
 import { renderScoreText, renderPillarsReference } from '../src/render.js';
 
@@ -23,6 +23,7 @@ const EXIT_USAGE = 1;
 const EXIT_REQUEST = 2;
 const EXIT_GATE = 3;
 const EXIT_BELOW_MIN = 4;
+const MIN_SCORE_RE = /^(100(\.0+)?|\d{1,2}(\.\d+)?)$/;
 
 function version() {
   try {
@@ -39,11 +40,15 @@ function usage() {
       'Usage:\n' +
       '  precheck score <file|->  [--filename name.ext] [--tier free] [--format text|json]\n' +
       '                           [--min-score N] [--allow-dir DIR] [--yes]\n' +
+      '                           [--email you@example.com --agree-to-emails]\n' +
       '  precheck pillars\n' +
       '  precheck review\n' +
       '  precheck mcp\n\n' +
       'File reads require --allow-dir or PRECHECK_ALLOW_DIR.\n' +
-      'Uploads require confirmation (--yes for scripts).\n',
+      'Uploads require confirmation (--yes for scripts).\n\n' +
+      'A free score also requires your email. --agree-to-emails means:\n' +
+      `  "${EMAIL_CONSENT_TEXT}"\n` +
+      'Scripts can set PRECHECK_EMAIL and PRECHECK_AGREE_TO_EMAILS=yes instead.\n',
   );
 }
 
@@ -56,14 +61,18 @@ function parseScoreArgs(argv) {
     minScore: null,
     allowDir: null,
     yes: false,
+    email: undefined,
+    agreeToEmails: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--filename') opts.filename = argv[++i];
     else if (a === '--tier') opts.tier = argv[++i];
     else if (a === '--format') opts.format = argv[++i];
-    else if (a === '--min-score') opts.minScore = Number(argv[++i]);
+    else if (a === '--min-score') opts.minScore = argv[++i] ?? '';
     else if (a === '--allow-dir') opts.allowDir = argv[++i];
+    else if (a === '--email') opts.email = argv[++i];
+    else if (a === '--agree-to-emails') opts.agreeToEmails = true;
     else if (a === '--yes' || a === '-y') opts.yes = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (!a.startsWith('-') || a === '-') opts.input = a;
@@ -80,6 +89,12 @@ async function cmdScore(argv) {
   if (opts.help || !opts.input) {
     usage();
     process.exit(opts.help ? EXIT_OK : EXIT_USAGE);
+  }
+  if (opts.minScore !== null && !MIN_SCORE_RE.test(opts.minScore)) {
+    process.stderr.write(
+      `The minimum score must be a number from 0 to 100, not "${opts.minScore}".\n`,
+    );
+    process.exit(EXIT_USAGE);
   }
 
   let code;
@@ -115,8 +130,17 @@ async function cmdScore(argv) {
     process.exit(EXIT_USAGE);
   }
 
+  const email = await confirmCliEmail({ email: opts.email, agree: opts.agreeToEmails });
+  if (!email) process.exit(EXIT_REQUEST);
+
   process.stderr.write(`Analyzing ${filename} (${formatByteSize(bytes)}) with Patent PreCheck\u2026\n`);
-  const { ok, data, error } = await callAnalyze({ code, filename, tier: opts.tier });
+  const { ok, data, error } = await callAnalyze({
+    code,
+    filename,
+    tier: opts.tier,
+    email,
+    agreeToEmails: true,
+  });
   if (!ok) {
     process.stderr.write(`${error}\n`);
     process.exit(EXIT_REQUEST);
@@ -130,8 +154,12 @@ async function cmdScore(argv) {
 
   if (data.gate_passed === false) process.exit(EXIT_GATE);
 
-  const score = Number(data.patentability_score ?? data.overall_score);
-  if (Number.isFinite(opts.minScore) && Number.isFinite(score) && score < opts.minScore) {
+  const score = data.patentability_score ?? data.overall_score;
+  if (typeof score !== 'number' || score < 0 || score > 100) {
+    process.stderr.write('The response had no usable patentability score.\n');
+    process.exit(EXIT_REQUEST);
+  }
+  if (opts.minScore !== null && score < Number(opts.minScore)) {
     process.stderr.write(`Score ${score} is below --min-score ${opts.minScore}\n`);
     process.exit(EXIT_BELOW_MIN);
   }

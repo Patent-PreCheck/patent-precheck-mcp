@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { startStub, runMcp, SAMPLE_CORPUS_RESULT } from './helpers.js';
+import { startStub, runMcp, SAMPLE_CORPUS_RESULT, SAMPLE_RESULT } from './helpers.js';
 import { suggestCpcCodes } from '../src/cpc_suggest.js';
 
 const INIT = {
@@ -18,6 +18,8 @@ const INIT = {
 const LONG_INPUT =
   'A novel distributed rate limiter using a probabilistic sketch to bound memory ' +
   'while reconciling per-key counts via gossip every 50ms across a cluster.';
+
+const CONSENT = { email: 'inventor@example.com', agree_to_emails: true };
 
 function byId(responses, id) {
   return responses.find((r) => r.id === id);
@@ -56,7 +58,10 @@ test('precheck_score tool returns a summary plus raw JSON', async () => {
           jsonrpc: '2.0',
           id: 3,
           method: 'tools/call',
-          params: { name: 'precheck_score', arguments: { code: LONG_INPUT, confirm_upload: true } },
+          params: {
+            name: 'precheck_score',
+            arguments: { code: LONG_INPUT, confirm_upload: true, ...CONSENT },
+          },
         },
       ],
       { env: { PRECHECK_API_URL: stub.url, PRECHECK_SITE_URL: 'https://example.test' } },
@@ -92,6 +97,7 @@ test('precheck_score refuses to upload without confirm_upload', async () => {
     assert.equal(res.result.isError, true);
     assert.match(res.result.content[0].text, /confirm_upload/);
     assert.match(res.result.content[0].text, /Size:/);
+    assert.match(res.result.content[0].text, /agree_to_emails: true/, 'both asks come together');
     assert.equal(stub.requests.length, 0);
   } finally {
     await stub.close();
@@ -151,7 +157,10 @@ test('precheck_prior_art returns formatted matches', async () => {
           jsonrpc: '2.0',
           id: 7,
           method: 'tools/call',
-          params: { name: 'precheck_prior_art', arguments: { code: LONG_INPUT, limit: 3, confirm_upload: true } },
+          params: {
+            name: 'precheck_prior_art',
+            arguments: { code: LONG_INPUT, limit: 3, confirm_upload: true, ...CONSENT },
+          },
         },
       ],
       { env: { PRECHECK_API_URL: stub.url, PRECHECK_SITE_URL: 'https://example.test' } },
@@ -178,7 +187,10 @@ test('precheck_rejection_patterns returns risk summary', async () => {
           jsonrpc: '2.0',
           id: 8,
           method: 'tools/call',
-          params: { name: 'precheck_rejection_patterns', arguments: { code: LONG_INPUT, confirm_upload: true } },
+          params: {
+            name: 'precheck_rejection_patterns',
+            arguments: { code: LONG_INPUT, confirm_upload: true, ...CONSENT },
+          },
         },
       ],
       { env: { PRECHECK_API_URL: stub.url } },
@@ -410,6 +422,49 @@ test('precheck_compare_to_patent returns similarity analysis', async () => {
     assert.match(res.result.content[0].text, /Compare to patent/);
     assert.match(res.result.content[0].text, /71%/);
     assert.equal(stub.requests.length, 1);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a local MCP server can use the email and consent its user configured', async () => {
+  const stub = await startStub({
+    body: {
+      ...SAMPLE_RESULT,
+      saved_report: {
+        report_id: 'PPC-2026-12-22-ABCDE',
+        view_url: 'https://example.test/r/abc',
+        emailed: false,
+      },
+    },
+  });
+  const call = (id, args) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: {
+      name: 'precheck_legal_context',
+      arguments: { code: LONG_INPUT, confirm_upload: true, ...args },
+    },
+  });
+  try {
+    const { responses } = await runMcp(
+      [INIT, call(31, {}), call(32, { agree_to_emails: false }), call(33, { email: 'x@example.com' })],
+      {
+        env: {
+          PRECHECK_API_URL: stub.url,
+          PRECHECK_EMAIL: 'inventor@example.com',
+          PRECHECK_AGREE_TO_EMAILS: 'yes',
+        },
+      },
+    );
+    const text = byId(responses, 31).result.content[0].text;
+    assert.match(text, /Report PPC-2026-12-22-ABCDE saved: https:\/\/example\.test\/r\/abc/);
+    assert.match(text, /not emailed this time/);
+    assert.equal(byId(responses, 32).result.isError, true, 'an explicit no wins');
+    assert.equal(byId(responses, 33).result.isError, true, 'saved consent covers one address');
+    assert.equal(stub.requests.length, 1);
+    assert.equal(stub.requests[0].body.email, 'inventor@example.com');
   } finally {
     await stub.close();
   }

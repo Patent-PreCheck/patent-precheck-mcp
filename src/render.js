@@ -70,6 +70,16 @@ export function renderPillarsReference() {
   return lines.join('\n');
 }
 
+/** Where a free score was saved, or '' when nothing was saved on this call. */
+export function savedReportLine(data) {
+  const saved = data && data.saved_report;
+  if (!saved || !saved.report_id || !saved.view_url) return '';
+  const sent = saved.emailed
+    ? 'A copy was emailed to you.'
+    : 'It was not emailed this time, so keep this link.';
+  return `Report ${saved.report_id} saved: ${saved.view_url}\n${sent}`;
+}
+
 /** Render an analyze result as a compact, terminal-friendly report. */
 export function renderScoreText(data, { filename, medium = 'cli' } = {}) {
   if (!data || typeof data !== 'object') return 'No result.';
@@ -168,6 +178,8 @@ export function renderScoreText(data, { filename, medium = 'cli' } = {}) {
   lines.push(renderDraftIdsText(buildDraftIds(data)));
   lines.push('');
   lines.push(renderDisclaimerBlock());
+  const saved = savedReportLine(data);
+  if (saved) lines.push('', saved);
   lines.push('');
   lines.push(`Next step \u2014 thicken this disclosure with a live, evidence-backed Interactive Code Review:`);
   lines.push(`  ${reviewSignupUrl({ medium })}`);

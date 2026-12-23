@@ -1,7 +1,7 @@
 {
   "name": "patent-precheck",
   "displayName": "Patent PreCheck",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Score code for patentability (§101–§112), prior-art search, and patent lookup. Keyless hosted MCP.",
   "author": {
     "name": "Patent PreCheck",

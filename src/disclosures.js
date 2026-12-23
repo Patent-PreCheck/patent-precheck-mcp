@@ -5,6 +5,7 @@ export const CORPUS_SIZE_LABEL = '2,200,000+';
 
 export const PRIVACY_RETENTION_NOTE =
   'Privacy: free scores process your text for the request only — we do not store the raw upload. ' +
+  'We keep the email you gave, your consent, your IP address, and the score report. ' +
   'Paid Interactive Code Review keeps session text for 30 days, then deletes it. ' +
   'We do not use your submissions to train models. Hashed free-run metadata may be kept for abuse and funnel stats. See patentprecheck.com/privacy.';
 
