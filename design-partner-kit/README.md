@@ -1,6 +1,4 @@
-# Design-partner kit (public mirror)
-
-Canonical source: `docs/gtm/design-partner-kit/README.md` in the Patent-PreCheck monorepo.
+# Design-partner kit
 
 ## Install CI (public repos)
 
@@ -9,6 +7,8 @@ mkdir -p .github/workflows
 curl -fsSL -o .github/workflows/patent-precheck.yml \
   https://patentprecheck.com/downloads/patent-precheck-workflow.yml
 ```
+
+Then set the repository variables `PRECHECK_EMAIL` (your email) and `PRECHECK_AGREE_TO_EMAILS` (`yes`, if you agree to the [consent wording](https://patentprecheck.com/integrations#email-consent)). Each email gets 5 free scores in total.
 
 ## README badge
 
@@ -20,5 +20,3 @@ curl -fsSL -o .github/workflows/patent-precheck.yml \
 
 - https://patentprecheck.com/integrations#github-actions
 - https://patentprecheck.com/downloads/github-action-badge.md
-
-Org composite `@v1` is a floating major tag on the private monorepo. Prefer the public npx workflow above until you have monorepo access **and** the tag has been moved to the consent-flag action.
